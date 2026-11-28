@@ -26,6 +26,12 @@ pub enum SqliteError {
     Io(#[from] std::io::Error),
     #[error("migration {0} failed: {1}")]
     Migration(i64, String),
+    #[error("database not found: {0} (run `fs-ez init`)")]
+    DatabaseMissing(String),
+    #[error("database not initialized (run `fs-ez init`)")]
+    DatabaseNotInitialized,
+    #[error("schema version {0} requires migration to {1} (run `fs-ez init`)")]
+    MigrationRequired(i64, i64),
     #[error("unsupported schema version {0} (expected {1})")]
     SchemaVersion(i64, i64),
 }

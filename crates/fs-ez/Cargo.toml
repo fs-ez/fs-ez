@@ -30,4 +30,5 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 fs-ez-test-support = { workspace = true }
+rusqlite = { workspace = true }
 tempfile = { workspace = true }

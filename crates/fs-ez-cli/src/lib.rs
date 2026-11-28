@@ -11,7 +11,7 @@ pub mod render;
 pub mod run;
 pub mod usage;
 
-pub use command::{ALIASES, Command, resolve_alias};
+pub use command::{ALIASES, Access, Command, resolve_alias};
 pub use error::CliError;
 pub use globals::GlobalOptions;
 pub use output::Output;

@@ -17,6 +17,7 @@ use serde::Serialize;
 use crate::app::App;
 use crate::error::AppError;
 
+pub(crate) use inbox::MAX_SCAN_DEPTH;
 pub use naming::{is_temporary, sanitize_filename};
 
 #[derive(Debug, Serialize)]

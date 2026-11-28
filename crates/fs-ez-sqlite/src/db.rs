@@ -2,12 +2,12 @@
 
 use std::fs::{self, OpenOptions};
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 use fs_ez_fs::{FsError, PinnedDir};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::SqliteError;
 
@@ -19,7 +19,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
 ];
 
-/// Base ouverte avec son parent epingle : garder `parent` vivant fige `-wal`/`-shm`.
+/// Base ouverte avec son parent epingle : le parent fige le dossier, pas les inodes `-wal`/`-shm` qu'un `unlink` par nom peut remplacer.
 pub struct Opened {
     pub conn: Connection,
     pub parent: Option<PinnedDir>,
@@ -48,7 +48,51 @@ pub fn open_pinned(path: &Path) -> Result<Opened, SqliteError> {
     precreate(&target)?;
     let conn = Connection::open(&target)?;
     finish(&conn)?;
-    harden(&target);
+    Ok(Opened { conn, parent })
+}
+
+/// Ouvre en lecture seule une base existante et deja migree, aucune creation ni migration.
+pub fn open_read_only(path: &Path) -> Result<Connection, SqliteError> {
+    Ok(open_pinned_read_only(path)?.conn)
+}
+
+/// Lit `user_version` sans contrôle de compatibilité : `version` reste un diagnostic non bloquant.
+pub fn read_schema_version(path: &Path) -> Result<Option<i64>, SqliteError> {
+    match open_pinned_read_only_conn(path) {
+        Ok(opened) => Ok(Some(schema_version(&opened.conn)?)),
+        Err(SqliteError::DatabaseMissing(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Variante epinglee de `open_read_only`, jamais d'ecriture sur le fichier ni sur le dossier.
+pub fn open_pinned_read_only(path: &Path) -> Result<Opened, SqliteError> {
+    let opened = open_pinned_read_only_conn(path)?;
+    check_schema_read_only(&opened.conn)?;
+    Ok(opened)
+}
+
+/// Ouvre en lecture seule sans valider le schema, appelant responsable du controle.
+fn open_pinned_read_only_conn(path: &Path) -> Result<Opened, SqliteError> {
+    let (target, parent) = match path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(parent_path) => {
+            let parent = PinnedDir::open_absolute(parent_path).map_err(|error| match error {
+                FsError::NotFound(_) => SqliteError::DatabaseMissing(path.display().to_string()),
+                other => SqliteError::Io(io::Error::other(other.to_string())),
+            })?;
+            let name = path.file_name().ok_or_else(|| {
+                SqliteError::Io(io::Error::other("database path has no file name"))
+            })?;
+            (parent.child(name), Some(parent))
+        }
+        None => (path.to_path_buf(), None),
+    };
+    require_regular_file(path, &target)?;
+    let conn = Connection::open_with_flags(
+        &target,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure_read_only(&conn)?;
     Ok(Opened { conn, parent })
 }
 
@@ -67,6 +111,26 @@ pub fn open_in_memory() -> Result<Connection, SqliteError> {
 fn finish(conn: &Connection) -> Result<(), SqliteError> {
     configure(conn)?;
     migrate(conn)
+}
+
+/// Compare `user_version` au dernier schema connu, sans jamais migrer.
+pub fn check_schema_read_only(conn: &Connection) -> Result<(), SqliteError> {
+    let latest = latest_version();
+    let current = schema_version(conn)?;
+    if current == 0 {
+        return Err(SqliteError::DatabaseNotInitialized);
+    }
+    if current < latest {
+        return Err(SqliteError::MigrationRequired(current, latest));
+    }
+    if current > latest {
+        return Err(SqliteError::SchemaVersion(current, latest));
+    }
+    Ok(())
+}
+
+fn latest_version() -> i64 {
+    MIGRATIONS.last().map_or(0, |(version, _)| *version)
 }
 
 /// Lit `PRAGMA user_version`, c'est-a-dire la version du schema applique.
@@ -94,6 +158,21 @@ fn precreate(path: &Path) -> Result<(), SqliteError> {
     }
 }
 
+// Lecture seule : un fichier absent n'est jamais cree, un lien ou un dossier est refuse.
+fn require_regular_file(display: &Path, target: &Path) -> Result<(), SqliteError> {
+    match fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(SqliteError::Io(io::Error::other(format!(
+            "not a regular database file: {}",
+            display.display()
+        )))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(SqliteError::DatabaseMissing(display.display().to_string()))
+        }
+        Err(error) => Err(SqliteError::Io(error)),
+    }
+}
+
 fn configure(conn: &Connection) -> Result<(), SqliteError> {
     // En memoire WAL n'a pas de sens, SQLite conserve alors le mode `memory`.
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -103,8 +182,14 @@ fn configure(conn: &Connection) -> Result<(), SqliteError> {
     Ok(())
 }
 
+fn configure_read_only(conn: &Connection) -> Result<(), SqliteError> {
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(())
+}
+
 fn migrate(conn: &Connection) -> Result<(), SqliteError> {
-    let latest = MIGRATIONS.last().map_or(0, |(version, _)| *version);
+    let latest = latest_version();
     let current = schema_version(conn)?;
     if current > latest {
         return Err(SqliteError::SchemaVersion(current, latest));
@@ -138,23 +223,6 @@ fn apply_migrations(conn: &Connection, latest: i64) -> Result<(), SqliteError> {
             .map_err(|error| SqliteError::Migration(*version, error.to_string()))?;
     }
     Ok(())
-}
-
-// Re-durcissement 0600 sur descripteur O_NOFOLLOW, ignore si le fichier n'existe pas encore.
-fn harden(path: &Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        let target = PathBuf::from(name);
-        let Ok(file) = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&target)
-        else {
-            continue;
-        };
-        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-    }
 }
 
 #[cfg(test)]

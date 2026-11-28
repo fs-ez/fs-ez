@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
 const NOW: &str = "2026-01-01T00:00:00Z";
 
 fn insert_file(
@@ -171,6 +174,136 @@ fn tag_belongs_to_single_group() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[test]
+fn closing_idle_reader_keeps_wal_and_shm() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    let writer = open(&path)?;
+    insert_file(&writer, "/a", None)?;
+    writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    let wal = dir.path().join("fs-ez.db-wal");
+    let shm = dir.path().join("fs-ez.db-shm");
+    let before = (fs::metadata(&wal)?.ino(), fs::metadata(&shm)?.ino());
+    {
+        let reader = open_read_only(&path)?;
+        let count: i64 = reader.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0))?;
+        assert_eq!(count, 1);
+    }
+    let after = (fs::metadata(&wal)?.ino(), fs::metadata(&shm)?.ino());
+    assert_eq!(before, after, "un lien -wal/-shm a ete remplace");
+    insert_file(&writer, "/b", None)?;
+    let count: i64 = writer.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0))?;
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[test]
+fn read_only_missing_database_creates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    let error = open_read_only(&path).expect_err("base absente acceptee");
+    assert!(matches!(error, SqliteError::DatabaseMissing(_)), "{error}");
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn read_only_uninitialized_database_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    drop(Connection::open(&path)?);
+    let error = open_read_only(&path).expect_err("base vide acceptee");
+    assert!(
+        matches!(error, SqliteError::DatabaseNotInitialized),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn read_only_pending_migration_is_refused_without_writing() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    {
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(MIGRATIONS[0].1)?;
+        conn.pragma_update(None, "user_version", 1)?;
+    }
+    let error = open_read_only(&path).expect_err("migration manquante acceptee");
+    assert!(
+        matches!(error, SqliteError::MigrationRequired(1, 2)),
+        "{error}"
+    );
+    let conn = Connection::open(&path)?;
+    assert_eq!(schema_version(&conn)?, 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_after_clean_close_reads_without_touching_database()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    {
+        let writer = open(&path)?;
+        insert_file(&writer, "/a", None)?;
+    }
+    let before = fs::metadata(&path)?;
+    let reader = open_read_only(&path)?;
+    let count: i64 = reader.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0))?;
+    assert_eq!(count, 1);
+    drop(reader);
+    let after = fs::metadata(&path)?;
+    assert_eq!((before.ino(), before.len()), (after.ino(), after.len()));
+    Ok(())
+}
+
+#[test]
+fn read_only_delete_journal_while_writer_open() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    let writer = open(&path)?;
+    writer.pragma_update(None, "journal_mode", "DELETE")?;
+    insert_file(&writer, "/a", None)?;
+    let reader = open_read_only(&path)?;
+    let count: i64 = reader.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0))?;
+    assert_eq!(count, 1);
+    drop(reader);
+    assert!(!dir.path().join("fs-ez.db-wal").exists());
+    insert_file(&writer, "/b", None)?;
+    Ok(())
+}
+
+#[test]
+fn read_schema_version_is_lenient_and_creates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    assert_eq!(read_schema_version(&path)?, None);
+    assert!(!path.exists());
+
+    drop(open(&path)?);
+    assert_eq!(read_schema_version(&path)?, Some(2));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn wal_and_shm_are_private() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fs-ez.db");
+    let conn = open(&path)?;
+    insert_file(&conn, "/a", None)?;
+    for suffix in ["-wal", "-shm"] {
+        let mut raw = path.as_os_str().to_os_string();
+        raw.push(suffix);
+        let mode = fs::metadata(raw)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{suffix}");
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn database_file_is_private() -> Result<(), Box<dyn std::error::Error>> {
@@ -196,6 +329,24 @@ fn symlink_database_parent_is_refused() -> Result<(), Box<dyn std::error::Error>
 
     assert!(open(&path).is_err());
     assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o755);
+    assert!(!target.join("fs-ez.db").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_database_parent_is_refused_read_only() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir()?;
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target)?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+    let link = dir.path().join("state");
+    symlink(&target, &link)?;
+    let path = link.join("fs-ez.db");
+
+    assert!(open_read_only(&path).is_err());
     assert!(!target.join("fs-ez.db").exists());
     Ok(())
 }

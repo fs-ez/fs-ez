@@ -13,13 +13,22 @@ use crate::db;
 
 pub struct SqliteStore {
     conn: Mutex<Connection>,
-    // Parent epingle vivant : `-wal`/`-shm` restent dans l'inode ouvert, jamais re-resolus.
+    // Parent epingle vivant : le dossier reste stable, un `unlink` peut toujours remplacer `-wal`/`-shm` par nom.
     _parent: Option<PinnedDir>,
 }
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self, SqliteError> {
         let opened = db::open_pinned(path)?;
+        Ok(Self {
+            conn: Mutex::new(opened.conn),
+            _parent: opened.parent,
+        })
+    }
+
+    /// Ouvre en lecture seule : aucune creation, migration ni pragma d'ecriture.
+    pub fn open_read_only(path: &Path) -> Result<Self, SqliteError> {
+        let opened = db::open_pinned_read_only(path)?;
         Ok(Self {
             conn: Mutex::new(opened.conn),
             _parent: opened.parent,
@@ -34,8 +43,13 @@ impl SqliteStore {
     }
 
     pub fn schema_version(path: &Path) -> Result<i64, SqliteError> {
-        let conn = db::open(path)?;
+        let conn = db::open_read_only(path)?;
         db::schema_version(&conn)
+    }
+
+    /// Version de schema si la base existe, `None` sinon, sans jamais creer de fichier.
+    pub fn read_schema_version(path: &Path) -> Result<Option<i64>, SqliteError> {
+        db::read_schema_version(path)
     }
 
     // Les methodes publiques se verrouillent ici une seule fois, les fonctions internes prennent `&Connection`.

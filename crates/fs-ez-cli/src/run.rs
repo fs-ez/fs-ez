@@ -43,6 +43,11 @@ pub fn execute(parsed: &Parsed, ctx: &CliContext) -> Result<Outcome, CliError> {
     }
 }
 
+/// Aide sans contexte : `--help` ne doit jamais exiger une base initialisee.
+pub fn help(name: Option<&str>) -> Output {
+    help_output(name)
+}
+
 fn execute_output(command: &Command, ctx: &CliContext) -> Result<Output, CliError> {
     match command {
         Command::Init => system::init(ctx),

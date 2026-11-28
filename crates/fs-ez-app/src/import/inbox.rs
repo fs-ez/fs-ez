@@ -15,7 +15,8 @@ use super::placement::{Placement, PlacementState};
 use super::*;
 use crate::files::sharded_path;
 
-const MAX_SCAN_DEPTH: usize = 16;
+/// Profondeur de scan inbox, chemins profonds des dépôts réels couverts.
+pub(crate) const MAX_SCAN_DEPTH: usize = 64;
 
 /// Fichiers par lot d'empreintes, de recherches groupées et d'insertion transactionnelle.
 const INBOX_BATCH: usize = 256;

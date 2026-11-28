@@ -25,6 +25,7 @@ fn cli_json(root: &Path, db_path: &Path, args: &[&str]) -> Value {
         app,
         globals: fs_ez_cli::GlobalOptions::default(),
         db_path: db_path.to_path_buf(),
+        writer_lock: None,
     };
     let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
     let parsed = fs_ez_cli::parse(&owned).expect("parse CLI");

@@ -108,6 +108,15 @@ docker exec -it fs-ez fs-ez <command>
 
 Global flags: `--root`, `--db`, `--json`, `--quiet`, `--verbose`, `--no-color`, `--yes`.
 
+Read commands (`status`, `version`, `files`, `tags`, `config list|get`, `token list`, `group list`, `view list`, `view run`, `view-group list`) open SQLite read-only and are safe while the server runs.
+They never migrate, never write a pragma and never create the database.
+`fs-ez version` works without any database and reports `schema none` when none exists.
+Write commands (`init`, `repair`, `inbox scan`, `tag`, `untag`, `rename`, `merge`, `delete`, group/view mutations, `config set`, `user reset`, `token add|revoke`, `serve`) take an exclusive `fs-ez.lock` in the state directory before opening SQLite.
+While `serve` holds that lock, a write command fails with a clear message: use the web UI/API, or stop the container first.
+An unexpected exit releases the lock in the kernel, so a crash never leaves a stale lock file blocking the next start.
+
+Never move, copy, replace or delete `fs-ez.db-wal` / `fs-ez.db-shm` while any process is running: SQLite names them explicitly and a second inode splits the lock space.
+
 `user reset` reads the password from stdin. Interactive TTY prompts; non-interactive pipes work:
 
 ```bash

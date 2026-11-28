@@ -14,7 +14,7 @@ fn process_owner() -> FileOwner {
 }
 
 #[test]
-fn walk_applies_every_entry() {
+fn walk_skips_entries_already_owned() {
     let temp = TempDir::new().expect("tempdir");
     fs::create_dir(temp.path().join("a")).expect("dossier");
     fs::write(temp.path().join("a/b.txt"), b"b").expect("fichier");
@@ -27,9 +27,40 @@ fn walk_applies_every_entry() {
     let pinned = PinnedDir::open(temp.path()).expect("épinglé");
     let mut report = OwnerReport::default();
     walk(&pinned, process_owner(), &mut report, 0);
-    assert_eq!(report.applied, 6);
-    assert_eq!(report.skipped, 0);
+    assert_eq!(report.applied, 0);
+    assert_eq!(report.skipped, 6);
     assert_eq!(report.failed, 0);
+}
+
+#[test]
+fn walk_applies_entries_with_a_foreign_owner() {
+    let meta = fs::metadata("/proc/self").expect("processus");
+    if meta.uid() != 0 {
+        return;
+    }
+    let temp = TempDir::new().expect("tempdir");
+    fs::create_dir(temp.path().join("a")).expect("dossier");
+    fs::write(temp.path().join("a/b.txt"), b"b").expect("fichier");
+    let foreign = FileOwner {
+        uid: 12345,
+        gid: 12345,
+    };
+    lchown(temp.path().join("a"), Some(foreign.uid), Some(foreign.gid)).expect("dir étranger");
+    lchown(
+        temp.path().join("a/b.txt"),
+        Some(foreign.uid),
+        Some(foreign.gid),
+    )
+    .expect("fichier étranger");
+
+    let pinned = PinnedDir::open(temp.path()).expect("épinglé");
+    let mut report = OwnerReport::default();
+    chown_tree(&pinned, process_owner(), &mut report);
+    assert_eq!(report.applied, 2);
+    assert_eq!(report.failed, 0);
+    let owner = process_owner();
+    let meta = fs::symlink_metadata(temp.path().join("a/b.txt")).expect("meta");
+    assert_eq!((meta.uid(), meta.gid()), (owner.uid, owner.gid));
 }
 
 #[test]
@@ -69,7 +100,7 @@ fn walk_keeps_pinned_inode_after_state_swap() {
     let mut report = OwnerReport::default();
     chown_tree(&pinned, process_owner(), &mut report);
     // Seuls le dossier épinglé et son fichier d'origine comptent, la cible substituée est ignorée.
-    assert_eq!(report.applied, 2);
+    assert_eq!(report.skipped, 2);
     assert_eq!(report.failed, 0);
 }
 

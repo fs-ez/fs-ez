@@ -59,27 +59,64 @@ fn scan_inbox_walks_subdirs_and_ignores_hidden_and_temporary_names() {
 }
 
 #[test]
-fn scan_inbox_stops_after_sixteen_levels() {
+fn scan_inbox_imports_deep_paths_and_stops_at_sixty_four_levels() {
+    use fs_ez_core::VirtualFolderId;
+
+    fn child(app: &fs_ez_app::App, parent: Option<VirtualFolderId>, name: &str) -> VirtualFolderId {
+        app.virtual_folder_children(parent)
+            .expect("dossiers virtuels")
+            .into_iter()
+            .find(|folder| folder.name == name)
+            .unwrap_or_else(|| panic!("dossier {name} absent"))
+            .id
+    }
+
     let harness = Harness::with_inbox();
     let inbox = harness.inbox_path();
-    let mut allowed = inbox.clone();
-    for level in 0..16 {
-        allowed.push(format!("d{level:02}"));
+    let mut deep = inbox.clone();
+    for level in 0..20 {
+        deep.push(format!("d{level:02}"));
     }
-    std::fs::create_dir_all(&allowed).expect("profondeur 16");
-    std::fs::write(allowed.join("ok.txt"), b"ok").expect("ok");
+    std::fs::create_dir_all(&deep).expect("profondeur 20");
+    std::fs::write(deep.join("ok.txt"), b"ok").expect("ok");
+
+    let mut deepest = inbox.clone();
+    for level in 0..64 {
+        deepest.push(format!("f{level:02}"));
+    }
+    std::fs::create_dir_all(&deepest).expect("profondeur 64");
+    std::fs::write(deepest.join("ok64.txt"), b"ok64").expect("ok64");
+
     let mut refused = inbox.clone();
-    for level in 0..17 {
+    for level in 0..65 {
         refused.push(format!("e{level:02}"));
     }
-    std::fs::create_dir_all(&refused).expect("profondeur 17");
+    std::fs::create_dir_all(&refused).expect("profondeur 65");
     std::fs::write(refused.join("trop.txt"), b"trop").expect("trop");
 
     let counts = harness.app.scan_inbox().expect("scan inbox");
-    assert_eq!(counts.imported, 1);
+    assert_eq!(counts.imported, 2);
     assert!(known(&harness.app, "ok.txt"));
+    assert!(known(&harness.app, "ok64.txt"));
     assert!(missing(&harness.app, "trop.txt"));
     assert!(refused.join("trop.txt").exists());
+
+    // Préfixe inbox/<date> + 64 niveaux : chaîne virtuelle complète, aucun troncature.
+    let mut folder = child(&harness.app, None, "inbox");
+    let date = fs_ez_core::datetime::now_local().date().to_string();
+    folder = child(&harness.app, Some(folder), &date);
+    for level in 0..64 {
+        folder = child(&harness.app, Some(folder), &format!("f{level:02}"));
+    }
+    let names: Vec<String> = harness
+        .app
+        .files_in_virtual_folder(Some(folder), 0, 10)
+        .expect("fichiers")
+        .items
+        .into_iter()
+        .map(|item| item.file.name)
+        .collect();
+    assert_eq!(names, ["ok64.txt"]);
 }
 
 #[test]

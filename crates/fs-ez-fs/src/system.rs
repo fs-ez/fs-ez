@@ -27,6 +27,9 @@ pub struct DirEntryInfo {
     pub kind: FileKind,
     pub dev: u64,
     pub ino: u64,
+    /// Propriétaire lstat, `u32::MAX` si le lstat a échoué → chown tenté.
+    pub uid: u32,
+    pub gid: u32,
 }
 
 pub trait Fs: Send + Sync {
@@ -187,16 +190,18 @@ pub(crate) fn read_dir_path(path: &Path) -> Result<Vec<DirEntryInfo>, FsError> {
         let entry = entry.map_err(|e| FsError::from_io(path, e))?;
         let file_type = entry.file_type().map_err(|e| FsError::from_io(path, e))?;
         // `DirEntry::metadata` est un lstat : l'identité d'un lien reste celle du lien.
-        let (dev, ino) = match entry.metadata() {
-            Ok(meta) => (meta.dev(), meta.ino()),
+        let (dev, ino, uid, gid) = match entry.metadata() {
+            Ok(meta) => (meta.dev(), meta.ino(), meta.uid(), meta.gid()),
             // Entrée disparue entre readdir et lstat : identité nulle, jamais reconnue ensuite.
-            Err(_) => (0, 0),
+            Err(_) => (0, 0, u32::MAX, u32::MAX),
         };
         out.push(DirEntryInfo {
             name: entry.file_name(),
             kind: kind_of(&file_type),
             dev,
             ino,
+            uid,
+            gid,
         });
     }
     out.sort_by(|a, b| {

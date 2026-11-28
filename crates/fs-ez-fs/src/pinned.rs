@@ -159,6 +159,24 @@ impl PinnedDir {
         Ok(dir)
     }
 
+    /// Propriétaire `(uid, gid)` lu par `fstat` sur le descripteur épinglé.
+    pub fn owner(&self) -> Result<(u32, u32), FsError> {
+        let meta = self
+            .dir
+            .metadata()
+            .map_err(|error| FsError::Io(format!("pinned dir: {error}")))?;
+        Ok((meta.uid(), meta.gid()))
+    }
+
+    /// Mode courant du descripteur, pour éviter un `fchmod` inutile qui change le ctime.
+    pub fn mode(&self) -> Result<u32, FsError> {
+        let meta = self
+            .dir
+            .metadata()
+            .map_err(|error| FsError::Io(format!("pinned dir: {error}")))?;
+        Ok(meta.mode() & 0o7777)
+    }
+
     /// `fchmod` sur le descripteur, jamais par chemin.
     pub fn set_mode(&self, mode: u32) -> Result<(), FsError> {
         self.dir

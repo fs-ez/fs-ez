@@ -41,7 +41,19 @@ impl From<CliError> for Failure {
 
 fn run(args: &[String]) -> Result<(), Failure> {
     let parsed = parse(args)?;
-    let ctx = fs_ez::context::build(&parsed.globals)?;
+    if let fs_ez_cli::Command::Help(name) = &parsed.command {
+        return emit(run::help(name.as_deref()), parsed.globals.json);
+    }
+    if let fs_ez_cli::Command::Version = &parsed.command {
+        let (version, schema_version) = fs_ez::context::version(&parsed.globals)?;
+        let schema = schema_version.map_or_else(|| "none".to_string(), |value| value.to_string());
+        let output = Output::new(
+            format!("fs-ez {version}\nschema {schema}\n"),
+            serde_json::json!({"version": version, "schema_version": schema_version}),
+        );
+        return emit(output, parsed.globals.json);
+    }
+    let ctx = fs_ez::context::build(&parsed.globals, parsed.command.access())?;
     match run::execute(&parsed, &ctx)? {
         Outcome::Output(output) => emit(output, parsed.globals.json),
         Outcome::Version => {

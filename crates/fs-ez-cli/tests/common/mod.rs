@@ -55,6 +55,7 @@ impl Harness {
             app,
             globals: GlobalOptions::default(),
             db_path,
+            writer_lock: None,
         };
         Self { temp, ctx }
     }

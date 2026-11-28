@@ -22,6 +22,7 @@ fn context(root: &TempDir) -> CliContext {
         app,
         globals: Default::default(),
         db_path: root.path().join("fs-ez.db"),
+        writer_lock: None,
     }
 }
 

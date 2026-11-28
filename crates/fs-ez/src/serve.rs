@@ -54,12 +54,13 @@ pub fn serve(
         .map_err(|error| format!("init: {error}"))?;
     // Refus de symlink ou d'identité : bloquant, le serveur ne démarre pas sur un état douteux.
     let report = app
-        .apply_owner_layout()
+        .ensure_owner_layout()
         .map_err(|error| format!("owner layout: {error}"))?;
     tracing::info!(
         applied = report.applied,
         skipped = report.skipped,
         failed = report.failed,
+        skipped_scan = report.skipped_scan,
         "owner layout"
     );
     match app.purge_upload_temps() {
@@ -88,7 +89,6 @@ pub fn serve(
     {
         tracing::info!(%username, "initial user created from environment");
     }
-    run_backup(&app);
 
     let locales = Locales::load().map_err(|error| error.to_string())?;
     let backend = Arc::new(AppBackend::new(Arc::new(app.clone())));
@@ -127,6 +127,9 @@ pub fn serve(
 /// Boucle quotidienne à l'heure choisie, relue avant chaque attente, les erreurs ne tuent pas le serveur.
 fn spawn_backup(app: App) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn(async move {
+        // Sauvegarde du boot hors chemin critique : le bind ne dépend plus de la taille de la base.
+        let boot = app.clone();
+        let _ = tokio::task::spawn_blocking(move || run_backup(&boot)).await;
         loop {
             let reader = app.clone();
             let hour = match tokio::task::spawn_blocking(move || reader.settings()).await {

@@ -12,8 +12,8 @@ use fs_ez_store::{Page, StoreError, validate_page_limit};
 use crate::app::App;
 use crate::error::AppError;
 
-/// Nombre maximal de composants d'un chemin virtuel, garde-fou contre une arborescence démesurée.
-pub const MAX_VIRTUAL_FOLDER_DEPTH: usize = 64;
+/// Composants maximaux d'un chemin virtuel : profondeur de scan + préfixe `inbox/<date>`.
+pub const MAX_VIRTUAL_FOLDER_DEPTH: usize = crate::import::MAX_SCAN_DEPTH + 2;
 /// Longueur maximale d'un nom importé, en octets.
 const MAX_IMPORTED_NAME_BYTES: usize = 200;
 

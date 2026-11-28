@@ -10,6 +10,8 @@ pub enum CliError {
     App(#[from] AppError),
     #[error("io error: {0}")]
     Io(String),
+    #[error("{0}")]
+    Locked(String),
     #[error("json error: {0}")]
     Json(String),
 }

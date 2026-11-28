@@ -25,8 +25,17 @@ fn data_version_changes_only_for_writes_from_another_connection() {
 }
 
 #[test]
-fn schema_version_reads_temporary_database() {
+fn schema_version_reads_migrated_database() {
     let dir = tempfile::tempdir().expect("repertoire");
     let path = dir.path().join("fs-ez.db");
+    SqliteStore::open(&path).expect("base initialisee");
     assert_eq!(SqliteStore::schema_version(&path).expect("version"), 2);
+}
+
+#[test]
+fn schema_version_refuses_missing_database_without_creating_it() {
+    let dir = tempfile::tempdir().expect("repertoire");
+    let path = dir.path().join("fs-ez.db");
+    assert!(SqliteStore::schema_version(&path).is_err());
+    assert!(!path.exists());
 }

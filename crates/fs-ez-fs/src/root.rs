@@ -126,7 +126,10 @@ impl Root {
     /// Dossier d'état épinglé : chaque composant du chemin est ouvert sans suivre de lien.
     pub fn pinned_state_dir(&self) -> Result<PinnedDir, FsError> {
         let dir = PinnedDir::open_or_create_absolute(&self.state_dir(), 0o700)?;
-        dir.set_mode(0o700)?;
+        // Mode déjà correct : pas de fchmod, le boot ne touche pas au ctime de l'état.
+        if dir.mode()? != 0o700 {
+            dir.set_mode(0o700)?;
+        }
         Ok(dir)
     }
 

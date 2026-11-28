@@ -124,6 +124,57 @@ pub enum Command {
     Version,
 }
 
+/// Mode d'acces a la base impose par une commande.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    ReadOnly,
+    Write,
+}
+
+impl Command {
+    /// Lecture seule pour les commandes de consultation, toute autre commande prend le verrou d'ecriture.
+    pub fn access(&self) -> Access {
+        match self {
+            Command::Status
+            | Command::Version
+            | Command::Files { .. }
+            | Command::Tags
+            | Command::ConfigList
+            | Command::ConfigGet { .. }
+            | Command::TokenList
+            | Command::GroupList
+            | Command::ViewList
+            | Command::ViewRun { .. }
+            | Command::ViewGroupList => Access::ReadOnly,
+            Command::Init
+            | Command::Tag { .. }
+            | Command::Untag { .. }
+            | Command::Rename { .. }
+            | Command::Merge { .. }
+            | Command::Delete { .. }
+            | Command::Repair
+            | Command::ConfigSet { .. }
+            | Command::Serve { .. }
+            | Command::GroupAdd { .. }
+            | Command::GroupRm { .. }
+            | Command::GroupAssign { .. }
+            | Command::GroupMove { .. }
+            | Command::ColorSet { .. }
+            | Command::ViewAdd { .. }
+            | Command::ViewRm { .. }
+            | Command::ViewGroupAdd { .. }
+            | Command::ViewGroupRm { .. }
+            | Command::ViewGroupAssign { .. }
+            | Command::ViewGroupMove { .. }
+            | Command::InboxScan
+            | Command::TokenAdd { .. }
+            | Command::TokenRevoke { .. }
+            | Command::UserReset { .. }
+            | Command::Help(_) => Access::Write,
+        }
+    }
+}
+
 /// Table statique des alias, résolus avant dispatch.
 pub const ALIASES: &[(&str, &str)] = &[("ls", "files"), ("find", "files"), ("rm", "delete")];
 
