@@ -95,6 +95,12 @@ impl PinnedDir {
         Ok(kind_of(&meta.file_type()))
     }
 
+    /// Métadonnées `lstat` d'une entrée sous le descripteur, lien final jamais suivi.
+    pub fn entry_metadata(&self, name: &OsStr) -> Result<Metadata, FsError> {
+        let path = self.child(name);
+        fs::symlink_metadata(&path).map_err(|error| FsError::from_io(&path, error))
+    }
+
     /// Liste le dossier depuis le descripteur vérifié, jamais en le fermant puis rouvrant le chemin.
     pub fn read_dir(&self) -> Result<Vec<DirEntryInfo>, FsError> {
         read_dir_path(&self.path())

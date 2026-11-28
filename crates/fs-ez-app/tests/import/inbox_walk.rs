@@ -49,13 +49,19 @@ fn scan_inbox_walks_subdirs_and_ignores_hidden_and_temporary_names() {
     let counts = harness.app.scan_inbox().expect("scan inbox");
     assert_eq!(counts, import_counts(1, 0, 0));
     assert!(known(&harness.app, "visible.txt"));
-    assert!(inbox.join(".cache").exists(), "caché jamais déplacé");
+    assert!(!inbox.join(".cache").exists(), "caché élagué");
+    assert!(!inbox.join("partiel.part").exists(), "temporaire élagué");
+    assert!(!nested.join(".hidden").exists(), "caché profond élagué");
     assert!(
-        inbox.join("partiel.part").exists(),
-        "temporaire jamais déplacé"
+        !nested.join("autre.tmp").exists(),
+        "temporaire profond élagué"
     );
-    assert!(nested.join(".hidden").exists());
-    assert!(nested.join("autre.tmp").exists());
+    assert!(inbox.is_dir(), "racine inbox conservée");
+    assert_eq!(
+        std::fs::read_dir(&inbox).expect("inbox").count(),
+        0,
+        "inbox vidée après import réussi"
+    );
 }
 
 #[test]
@@ -242,7 +248,7 @@ fn scan_inbox_imports_real_subdir_and_removes_source() {
 }
 
 #[test]
-fn scan_inbox_keeps_directory_holding_an_ignored_file() {
+fn scan_inbox_prunes_directory_holding_an_ignored_file() {
     let harness = Harness::with_inbox();
     let inbox = harness.inbox_path();
     let nested = inbox.join("photos/2026");
@@ -253,10 +259,8 @@ fn scan_inbox_keeps_directory_holding_an_ignored_file() {
     let counts = harness.app.scan_inbox().expect("scan inbox");
     assert_eq!(counts.imported, 1);
     assert!(!nested.join("visible.txt").exists(), "visible importé");
-    assert!(
-        nested.join("garde.part").exists(),
-        "fichier ignoré conservé"
-    );
-    assert!(nested.exists(), "dossier non vide conservé");
-    assert!(inbox.join("photos").exists(), "parent non vide conservé");
+    assert!(!nested.join("garde.part").exists(), "fichier ignoré élagué");
+    assert!(!nested.exists(), "dossier vidé supprimé");
+    assert!(!inbox.join("photos").exists(), "parent vidé supprimé");
+    assert!(inbox.is_dir(), "racine inbox conservée");
 }

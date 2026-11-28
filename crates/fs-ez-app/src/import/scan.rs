@@ -93,6 +93,7 @@ impl App {
                     .skipped
                     .push((path.to_path_buf(), error.to_string()));
             },
+            |_, _| {},
         )?;
         self.scan_batch(
             &mut batch,

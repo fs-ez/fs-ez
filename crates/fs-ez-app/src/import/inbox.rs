@@ -107,6 +107,43 @@ struct PendingInsert {
     folder: Vec<String>,
 }
 
+/// Entrée ignorée repérée au walk, identité lstat capturée : jamais la cible d'un lien.
+struct PruneEntry {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+/// Restes d'un scan réussi : fichiers ignorés et dossiers dont le sous-arbre n'a pas été parcouru.
+#[derive(Default)]
+struct InboxPrune {
+    files: Vec<PruneEntry>,
+    dirs: Vec<PruneEntry>,
+}
+
+impl InboxPrune {
+    fn record(&mut self, path: &Path, entry: &fs_ez_fs::DirEntryInfo) {
+        let item = PruneEntry {
+            path: path.to_path_buf(),
+            dev: entry.dev,
+            ino: entry.ino,
+        };
+        match entry.kind {
+            FileKind::Directory => self.dirs.push(item),
+            FileKind::File | FileKind::Symlink => self.files.push(item),
+        }
+    }
+}
+
+/// Bilan d'élagage : entrées supprimées, octets libérés, conservation inattendue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PruneCounts {
+    files: usize,
+    dirs: usize,
+    bytes: u64,
+    partial: bool,
+}
+
 impl App {
     /// Parcours récursif déterministe des fichiers réguliers, profondeur bornée par `MAX_SCAN_DEPTH`.
     pub(super) fn walk_files(
@@ -115,6 +152,7 @@ impl App {
         mut on_file: impl FnMut(&Path, &fs_ez_fs::FileMeta) -> Result<(), AppError>,
         mut on_dir: impl FnMut(&Path, u64, u64) -> Result<(), AppError>,
         mut on_error: impl FnMut(&Path, &FsError),
+        mut on_ignored: impl FnMut(&Path, &fs_ez_fs::DirEntryInfo),
     ) -> Result<(), AppError> {
         let mut stack = vec![(dir.to_path_buf(), 0usize, None)];
         while let Some((current, depth, identity)) = stack.pop() {
@@ -142,10 +180,12 @@ impl App {
             entries.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
             let mut subdirs = Vec::new();
             for entry in entries {
+                let path = current.join(&entry.name);
                 if is_hidden_or_temporary(&entry.name) {
+                    // Reste ignoré par conception : identité lstat capturée pour un élagage sûr en fin de scan.
+                    on_ignored(&path, &entry);
                     continue;
                 }
-                let path = current.join(&entry.name);
                 match entry.kind {
                     FileKind::Directory => {
                         if depth < MAX_SCAN_DEPTH {
@@ -195,11 +235,12 @@ impl App {
         let mut state = PlacementState::default();
         let prefix = self.inbox_virtual_prefix();
         let mut dirs: Vec<(PathBuf, u64, u64)> = Vec::new();
+        let mut prune = InboxPrune::default();
         let mut batch: Vec<BatchEntry> = Vec::with_capacity(INBOX_BATCH);
         let mut flush = |batch: &mut Vec<BatchEntry>| {
             self.import_inbox_batch(batch, &ctx, &mut state, &mut counts.borrow_mut());
         };
-        self.walk_files(
+        let walked = self.walk_files(
             &dir,
             |path, meta| {
                 batch.push(BatchEntry {
@@ -227,52 +268,364 @@ impl App {
                 tracing::warn!(path = %display_lossy(path), %error, "inbox scan stat failed");
                 counts.borrow_mut().skipped += 1;
             },
-        )?;
+            |path, entry| prune.record(path, entry),
+        );
+        if let Err(error) = walked {
+            // Parcours incomplet : aucun reste n'est supprimé, l'inbox garde son contenu.
+            tracing::warn!(%error, "inbox walk failed, prune skipped");
+            return Err(error);
+        }
         flush(&mut batch);
-        self.remove_empty_inbox_dirs(&dir, &ctx.inbox, dirs);
-        Ok(counts.into_inner())
+        let counts = counts.into_inner();
+        if counts.skipped > 0 {
+            // Un fichier non importé pour cause d'erreur reste : jamais d'élagage sur un scan partiel.
+            tracing::warn!(
+                skipped = counts.skipped,
+                "inbox prune skipped, scan kept unimported entries"
+            );
+        } else {
+            self.prune_inbox(&dir, &ctx.inbox, prune, dirs);
+        }
+        Ok(counts)
     }
 
-    /// Répertoires sources vidés par l'import, profondeur décroissante, jamais ceux qui gardent un fichier ignoré.
-    fn remove_empty_inbox_dirs(
+    /// Élagage de fin de scan : restes du walk puis dossiers vidés, profondeur décroissante, racine intacte.
+    fn prune_inbox(
         &self,
         inbox: &Path,
         root: &InboxRoot,
-        mut dirs: Vec<(PathBuf, u64, u64)>,
+        prune: InboxPrune,
+        walked: Vec<(PathBuf, u64, u64)>,
+    ) -> PruneCounts {
+        let mut counts = PruneCounts::default();
+        // Fichiers ignorés d'abord : les dossiers ainsi vidés peuvent ensuite être retirés.
+        let mut files = prune.files;
+        files.sort_by_key(|entry| std::cmp::Reverse(entry.path.components().count()));
+        for entry in &files {
+            self.prune_entry(inbox, root, entry, &mut counts);
+        }
+        let mut dirs: Vec<(PathBuf, u64, u64, bool)> = walked
+            .into_iter()
+            .map(|(path, dev, ino)| (path, dev, ino, false))
+            .collect();
+        dirs.extend(
+            prune
+                .dirs
+                .into_iter()
+                .map(|entry| (entry.path, entry.dev, entry.ino, true)),
+        );
+        dirs.sort_by_key(|(path, ..)| std::cmp::Reverse(path.components().count()));
+        for (path, dev, ino, ignored) in dirs {
+            if path == inbox || !path.starts_with(inbox) {
+                continue;
+            }
+            if ignored {
+                self.prune_ignored_dir(inbox, root, &path, dev, ino, &mut counts);
+            } else {
+                self.prune_empty_dir(inbox, root, &path, dev, ino, &mut counts);
+            }
+        }
+        if counts.partial {
+            tracing::warn!(
+                files = counts.files,
+                dirs = counts.dirs,
+                bytes = counts.bytes,
+                "inbox prune partial, unexpected entries kept"
+            );
+        }
+        tracing::info!(
+            files = counts.files,
+            dirs = counts.dirs,
+            bytes = counts.bytes,
+            "inbox pruned"
+        );
+        counts
+    }
+
+    /// Unlink d'une entrée ignorée, identité `(dev, ino)` revérifiée sur le parent épinglé.
+    fn prune_entry(
+        &self,
+        inbox: &Path,
+        root: &InboxRoot,
+        entry: &PruneEntry,
+        counts: &mut PruneCounts,
     ) {
-        dirs.sort_by_key(|(path, _, _)| std::cmp::Reverse(path.components().count()));
-        for (dir, dev, ino) in dirs {
-            if dir == inbox || !dir.starts_with(inbox) {
-                continue;
+        if entry.path == inbox || !entry.path.starts_with(inbox) {
+            return;
+        }
+        let (parent, name) = match root.pin_parent(&entry.path) {
+            Ok(value) => value,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(&entry.path), %error, "inbox prune source skipped");
+                counts.partial = true;
+                return;
             }
-            // Parent épinglé depuis la racine : un dossier remplacé par un lien n'est jamais atteint.
-            let (parent, name) = match root.pin_parent(&dir) {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(path = %display_lossy(&dir), %error, "inbox empty dir skipped");
-                    continue;
+        };
+        let meta = match parent.entry_metadata(&name) {
+            Ok(meta) => meta,
+            // Entrée disparue depuis le walk : rien à faire.
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(&entry.path), %error, "inbox prune source check failed");
+                counts.partial = true;
+                return;
+            }
+        };
+        if (meta.dev(), meta.ino()) != (entry.dev, entry.ino) {
+            // Entrée remplacée depuis le walk : conservée, jamais la nouvelle.
+            tracing::warn!(path = %display_lossy(&entry.path), "inbox prune entry changed, kept");
+            counts.partial = true;
+            return;
+        }
+        if meta.file_type().is_dir() {
+            tracing::warn!(path = %display_lossy(&entry.path), "inbox prune entry is a directory, kept");
+            counts.partial = true;
+            return;
+        }
+        match parent.remove_file(&name) {
+            Ok(()) => {
+                counts.files += 1;
+                if meta.file_type().is_file() {
+                    counts.bytes += meta.len();
                 }
-            };
-            // Identité du dossier vidé vérifiée sur le descripteur avant toute suppression.
-            let child = match parent.open_child_dir(&name) {
-                Ok(child) => child,
-                Err(_) => continue,
-            };
-            if !matches!(child.identity(), Ok(identity) if identity == (dev, ino)) {
-                continue;
             }
-            match child.read_dir() {
-                Ok(entries) if entries.is_empty() => {
-                    if let Err(error) = parent.remove_dir(&name)
-                        && !matches!(error, FsError::NotFound(_))
-                    {
-                        tracing::warn!(path = %display_lossy(&dir), %error, "inbox empty dir cleanup failed");
+            Err(FsError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(&entry.path), %error, "inbox prune source cleanup failed");
+                counts.partial = true;
+            }
+        }
+    }
+
+    /// `rmdir` d'un dossier parcouru devenu vide, identité du descripteur vérifiée comme avant.
+    fn prune_empty_dir(
+        &self,
+        inbox: &Path,
+        root: &InboxRoot,
+        dir: &Path,
+        dev: u64,
+        ino: u64,
+        counts: &mut PruneCounts,
+    ) {
+        if dir == inbox || !dir.starts_with(inbox) {
+            return;
+        }
+        // Parent épinglé depuis la racine : un dossier remplacé par un lien n'est jamais atteint.
+        let (parent, name) = match root.pin_parent(dir) {
+            Ok(value) => value,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox empty dir skipped");
+                counts.partial = true;
+                return;
+            }
+        };
+        // Identité du dossier vidé vérifiée sur le descripteur avant toute suppression.
+        let child = match parent.open_child_dir(&name) {
+            Ok(child) => child,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox empty dir skipped");
+                counts.partial = true;
+                return;
+            }
+        };
+        if !matches!(child.identity(), Ok(identity) if identity == (dev, ino)) {
+            tracing::warn!(path = %display_lossy(dir), "inbox empty dir changed, kept");
+            counts.partial = true;
+            return;
+        }
+        match child.read_dir() {
+            Ok(entries) if entries.is_empty() => match parent.remove_dir(&name) {
+                Ok(()) => counts.dirs += 1,
+                Err(FsError::NotFound(_)) => {}
+                Err(error) => {
+                    tracing::warn!(path = %display_lossy(dir), %error, "inbox empty dir cleanup failed");
+                    counts.partial = true;
+                }
+            },
+            Ok(_) => {}
+            Err(FsError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox empty dir check failed");
+                counts.partial = true;
+            }
+        }
+    }
+
+    /// Suppression récursive d'un dossier ignoré, confinée au descripteur épinglé et sans suivre aucun lien.
+    fn prune_ignored_dir(
+        &self,
+        inbox: &Path,
+        root: &InboxRoot,
+        dir: &Path,
+        dev: u64,
+        ino: u64,
+        counts: &mut PruneCounts,
+    ) {
+        if dir == inbox || !dir.starts_with(inbox) {
+            return;
+        }
+        let (parent, name) = match root.pin_parent(dir) {
+            Ok(value) => value,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox ignored dir skipped");
+                counts.partial = true;
+                return;
+            }
+        };
+        match parent.entry_metadata(&name) {
+            Ok(meta) if meta.is_dir() && (meta.dev(), meta.ino()) == (dev, ino) => {}
+            Ok(_) => {
+                tracing::warn!(path = %display_lossy(dir), "inbox ignored dir changed, kept");
+                counts.partial = true;
+                return;
+            }
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox ignored dir check failed");
+                counts.partial = true;
+                return;
+            }
+        }
+        let child = match parent.open_child_dir_checked(&name, dev, ino) {
+            Ok(child) => child,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(dir), %error, "inbox ignored dir open failed");
+                counts.partial = true;
+                return;
+            }
+        };
+        self.prune_tree(&child, dir, counts);
+        self.remove_pruned_dir(&parent, &name, dir, dev, ino, counts);
+    }
+
+    /// Contenu d'un sous-arbre ignoré : chaque entrée est relue, un lien est unlinké sans être suivi.
+    fn prune_tree(&self, dir: &PinnedDir, path: &Path, counts: &mut PruneCounts) {
+        let parent_dev = match dir.identity() {
+            Ok((dev, _)) => dev,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune tree identity failed");
+                counts.partial = true;
+                return;
+            }
+        };
+        let entries = match dir.read_dir() {
+            Ok(entries) => entries,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune tree listing failed");
+                counts.partial = true;
+                return;
+            }
+        };
+        for entry in entries {
+            let child_path = path.join(&entry.name);
+            match entry.kind {
+                FileKind::Directory => {
+                    // Point de montage : jamais traversé, le contenu appartient à un autre volume.
+                    if entry.dev != parent_dev {
+                        tracing::warn!(path = %display_lossy(&child_path), "inbox prune mount kept");
+                        counts.partial = true;
+                        continue;
                     }
+                    let child = match dir.open_child_dir_checked(&entry.name, entry.dev, entry.ino)
+                    {
+                        Ok(child) => child,
+                        Err(FsError::NotFound(_)) => continue,
+                        Err(error) => {
+                            tracing::warn!(path = %display_lossy(&child_path), %error, "inbox prune subdir skipped");
+                            counts.partial = true;
+                            continue;
+                        }
+                    };
+                    self.prune_tree(&child, &child_path, counts);
+                    self.remove_pruned_dir(
+                        dir,
+                        &entry.name,
+                        &child_path,
+                        entry.dev,
+                        entry.ino,
+                        counts,
+                    );
                 }
-                Ok(_) | Err(FsError::NotFound(_)) => {}
-                Err(error) => {
-                    tracing::warn!(path = %display_lossy(&dir), %error, "inbox empty dir check failed");
+                FileKind::File | FileKind::Symlink => {
+                    self.prune_tree_file(dir, &entry, &child_path, counts);
                 }
+            }
+        }
+    }
+
+    /// Unlink d'un fichier ou lien d'un sous-arbre ignoré, identité relue juste avant.
+    fn prune_tree_file(
+        &self,
+        dir: &PinnedDir,
+        entry: &fs_ez_fs::DirEntryInfo,
+        path: &Path,
+        counts: &mut PruneCounts,
+    ) {
+        let meta = match dir.entry_metadata(&entry.name) {
+            Ok(meta) => meta,
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune file check failed");
+                counts.partial = true;
+                return;
+            }
+        };
+        if (meta.dev(), meta.ino()) != (entry.dev, entry.ino) || meta.file_type().is_dir() {
+            tracing::warn!(path = %display_lossy(path), "inbox prune file changed, kept");
+            counts.partial = true;
+            return;
+        }
+        match dir.remove_file(&entry.name) {
+            Ok(()) => {
+                counts.files += 1;
+                if meta.file_type().is_file() {
+                    counts.bytes += meta.len();
+                }
+            }
+            Err(FsError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune file cleanup failed");
+                counts.partial = true;
+            }
+        }
+    }
+
+    /// `rmdir` d'un dossier de sous-arbre ignoré après revérification de son identité.
+    fn remove_pruned_dir(
+        &self,
+        parent: &PinnedDir,
+        name: &OsStr,
+        path: &Path,
+        dev: u64,
+        ino: u64,
+        counts: &mut PruneCounts,
+    ) {
+        match parent.entry_metadata(name) {
+            Ok(meta) if meta.is_dir() && (meta.dev(), meta.ino()) == (dev, ino) => {}
+            Ok(_) => {
+                tracing::warn!(path = %display_lossy(path), "inbox prune dir changed, kept");
+                counts.partial = true;
+                return;
+            }
+            Err(FsError::NotFound(_)) => return,
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune dir check failed");
+                counts.partial = true;
+                return;
+            }
+        }
+        match parent.remove_dir(name) {
+            Ok(()) => counts.dirs += 1,
+            Err(FsError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(path = %display_lossy(path), %error, "inbox prune dir cleanup failed");
+                counts.partial = true;
             }
         }
     }

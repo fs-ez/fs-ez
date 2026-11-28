@@ -71,6 +71,8 @@ gid = 1000
 | `/data/files/` | Managed file copies. |
 | `/data/inbox/` | Drop zone. Scan imports, fingerprints, deduplicates. |
 
+After a successful scan, the inbox is emptied: imported sources, duplicates, and entries ignored by design (hidden names, `part`/`tmp`/`crdownload` extensions, and ignored directories with their whole subtree) are removed. The inbox root itself is kept. If any file is skipped because of an error, pruning is cancelled and a warning is logged, so those files stay untouched.
+
 Backups run daily at `io.backup_hour` (`0..23`, local `TZ`), keep `io.backup_days` (`1..365`, default 7), and can be triggered from **Settings → Backup**.
 
 ## First user
