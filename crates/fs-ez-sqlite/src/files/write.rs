@@ -31,10 +31,14 @@ const INSERT_FILE_SQL: &str =
 pub(super) fn insert_file(store: &SqliteStore, new: &NewFile) -> StoreResult<FileRecord> {
     let now = ts_to_str(OffsetDateTime::now_utc());
     let values = new_file_values(new, &now)?;
-    store.with_conn(|conn| {
-        db(conn.execute(INSERT_FILE_SQL, params_from_iter(values.iter())))?;
-        file_by_id(conn, FileId(conn.last_insert_rowid()))?
-            .ok_or_else(|| StoreError::Db("inserted file is missing".to_string()))
+    store.with_conn_mut(|conn| {
+        with_immediate(conn, |transaction| {
+            db(transaction.execute(INSERT_FILE_SQL, params_from_iter(values.iter())))?;
+            let id = FileId(transaction.last_insert_rowid());
+            db(transaction.execute("INSERT INTO root_file(file_id) VALUES (?1)", [id.0]))?;
+            file_by_id(transaction, id)?
+                .ok_or_else(|| StoreError::Db("inserted file is missing".to_string()))
+        })
     })
 }
 
@@ -306,6 +310,13 @@ pub(super) fn insert_files_batch(
                     db(statement.execute(params_from_iter(values.iter())))?;
                     ids.push(FileId(transaction.last_insert_rowid()));
                 }
+            }
+            for chunk in ids.chunks(chunk_len(0)) {
+                let sql = format!(
+                    "INSERT INTO root_file(file_id) SELECT id FROM file WHERE id IN ({})",
+                    placeholders(chunk.len())
+                );
+                db(transaction.execute(&sql, params_from_iter(chunk.iter().map(|id| id.0))))?;
             }
             Ok(ids)
         })

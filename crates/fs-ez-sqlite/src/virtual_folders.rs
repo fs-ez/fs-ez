@@ -10,7 +10,8 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params, params_from_iter};
 use time::OffsetDateTime;
 
-use crate::convert::{ts_from_str, ts_to_str};
+use crate::convert::{row_count, ts_from_str, ts_to_str};
+use crate::files::util::{chunk_len, placeholders};
 use crate::store::{SqliteStore, collect_rows, db, query_optional, with_immediate};
 
 const VIRTUAL_FOLDER_COLUMNS: &str = "id, parent_id, name, position, created_at, updated_at";
@@ -122,6 +123,13 @@ fn set_files_folder(
 ) -> StoreResult<()> {
     match folder {
         Some(folder) => {
+            for chunk in files.chunks(chunk_len(0)) {
+                let sql = format!(
+                    "DELETE FROM root_file WHERE file_id IN ({})",
+                    placeholders(chunk.len())
+                );
+                db(transaction.execute(&sql, params_from_iter(chunk.iter().map(|file| file.0))))?;
+            }
             for file in files {
                 db(transaction.execute(
                     "INSERT INTO virtual_folder_file(file_id, folder_id) VALUES (?1, ?2)
@@ -131,11 +139,15 @@ fn set_files_folder(
             }
         }
         None => {
-            for file in files {
-                db(transaction.execute(
-                    "DELETE FROM virtual_folder_file WHERE file_id = ?1",
-                    [file.0],
-                ))?;
+            for chunk in files.chunks(chunk_len(0)) {
+                let marks = placeholders(chunk.len());
+                let insert = format!(
+                    "INSERT OR IGNORE INTO root_file(file_id)
+                     SELECT id FROM file WHERE id IN ({marks})"
+                );
+                db(transaction.execute(&insert, params_from_iter(chunk.iter().map(|file| file.0))))?;
+                let delete = format!("DELETE FROM virtual_folder_file WHERE file_id IN ({marks})");
+                db(transaction.execute(&delete, params_from_iter(chunk.iter().map(|file| file.0))))?;
             }
         }
     }
@@ -243,9 +255,23 @@ impl VirtualFolderStore for SqliteStore {
     }
 
     fn delete_virtual_folder(&self, id: VirtualFolderId) -> StoreResult<bool> {
-        self.with_conn(|conn| {
-            let changed = db(conn.execute("DELETE FROM virtual_folder WHERE id = ?1", [id.0]))?;
-            Ok(changed > 0)
+        self.with_conn_mut(|conn| {
+            with_immediate(conn, |transaction| {
+                // Les fichiers dont l'unlink a échoué passent à la racine avant la cascade du dossier.
+                db(transaction.execute(
+                    "WITH RECURSIVE subtree(id) AS (
+                       SELECT ?1
+                       UNION ALL
+                       SELECT v.id FROM virtual_folder v JOIN subtree s ON v.parent_id = s.id
+                     )
+                     INSERT OR IGNORE INTO root_file(file_id)
+                     SELECT vf.file_id FROM virtual_folder_file vf JOIN subtree s ON vf.folder_id = s.id",
+                    [id.0],
+                ))?;
+                let changed =
+                    db(transaction.execute("DELETE FROM virtual_folder WHERE id = ?1", [id.0]))?;
+                Ok(changed > 0)
+            })
         })
     }
 
@@ -304,19 +330,30 @@ impl VirtualFolderStore for SqliteStore {
                      WHERE m.folder_id = ?1 ORDER BY f.id",
                     vec![SqlValue::Integer(folder.0)],
                 ),
-                None => (
-                    "SELECT f.id FROM file f
-                     WHERE NOT EXISTS (
-                       SELECT 1 FROM virtual_folder_file m WHERE m.file_id = f.id
-                     ) ORDER BY f.id",
-                    Vec::new(),
-                ),
+                None => ("SELECT file_id FROM root_file ORDER BY file_id", Vec::new()),
             };
             let mut statement = db(conn.prepare(sql))?;
             let rows = collect_rows(&mut statement, params_from_iter(values.iter()), |row| {
                 row.get::<_, i64>(0)
             })?;
             Ok(rows.into_iter().map(FileId).collect())
+        })
+    }
+
+    fn rebuild_root_files(&self) -> StoreResult<u64> {
+        self.with_conn_mut(|conn| {
+            with_immediate(conn, |transaction| {
+                db(transaction.execute("DELETE FROM root_file", []))?;
+                let changed = db(transaction.execute(
+                    "INSERT INTO root_file(file_id)
+                     SELECT f.id FROM file f
+                     WHERE NOT EXISTS (
+                       SELECT 1 FROM virtual_folder_file vf WHERE vf.file_id = f.id
+                     )",
+                    [],
+                ))?;
+                row_count(changed)
+            })
         })
     }
 }

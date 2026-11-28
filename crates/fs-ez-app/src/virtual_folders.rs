@@ -119,7 +119,7 @@ impl App {
         self.get_virtual_folder(id)?;
         let files = self.virtual_folder_files_recursive(id)?;
         let report = self.delete_files(&files)?;
-        // FK `ON DELETE CASCADE` détache les fichiers dont l'unlink a échoué, aucun orphelin ne pointe vers un dossier supprimé.
+        // `delete_virtual_folder` recopie les fichiers restants dans `root_file` avant la cascade, aucun orphelin ne pointe vers un dossier supprimé.
         self.store.delete_virtual_folder(id)?;
         Ok(report)
     }

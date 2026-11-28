@@ -130,11 +130,19 @@ impl App {
             .filter(|text| !text.is_empty())
             .map(str::to_string);
         query.offset = request.offset;
-        let page = self.store.list_files(&query)?;
         let total = if request.total {
             Some(self.store.count_files_query(&query)?)
         } else {
             None
+        };
+        // Total nul : aucune ligne à lire, le listing complet d'une portée racine vide est évité.
+        let page = if total == Some(0) {
+            Page {
+                items: Vec::new(),
+                next_offset: None,
+            }
+        } else {
+            self.store.list_files(&query)?
         };
         Ok(FileListPage {
             items: page.items,

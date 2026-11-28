@@ -60,7 +60,7 @@ fn version_reports_schema_once_database_exists() {
     let version = shell(&root, &["--json", "version"]);
     assert!(version.status.success());
     let value: serde_json::Value = serde_json::from_slice(&version.stdout).expect("JSON valide");
-    assert_eq!(value["schema_version"], serde_json::Value::from(2));
+    assert_eq!(value["schema_version"], serde_json::Value::from(3));
 }
 
 const READ_COMMANDS: &[&[&str]] = &[

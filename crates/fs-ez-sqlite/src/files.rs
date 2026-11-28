@@ -2,7 +2,7 @@
 
 mod listing;
 mod tags;
-mod util;
+pub(crate) mod util;
 mod write;
 
 use std::path::{Path, PathBuf};

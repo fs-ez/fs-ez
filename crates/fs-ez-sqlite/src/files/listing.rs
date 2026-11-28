@@ -1,6 +1,6 @@
 //! Listing et comptages de `FileStore`.
 
-use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
+use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField, VirtualFolderScope};
 use fs_ez_store::{FileListQuery, Page, StoreError, StoreResult};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
@@ -65,9 +65,26 @@ pub(super) fn count_matching(store: &SqliteStore, filter: &FilterExpr) -> StoreR
 /// Même prédicats que `list_files`, sans offset ni limite.
 pub(super) fn count_files_query(store: &SqliteStore, query: &FileListQuery) -> StoreResult<u64> {
     query.validate()?;
+    // Racine nue : `root_file` ne contient que les fichiers racine, le comptage suit sa taille.
+    if is_bare_root_scope(query) {
+        return store.with_conn(|conn| count(conn, "SELECT COUNT(*) FROM root_file", []));
+    }
     let (where_sql, values) = conditions(query)?;
     let sql = format!("SELECT COUNT(*) FROM file f{where_sql}");
     store.with_conn(|conn| count(conn, &sql, params_from_iter(values.iter())))
+}
+
+/// Racine sans aucun autre filtre : seule cette forme autorise le comptage direct de `root_file`.
+fn is_bare_root_scope(query: &FileListQuery) -> bool {
+    query.virtual_folder == Some(VirtualFolderScope::Root)
+        && !query.untagged
+        && query.tagged_since_days.is_none()
+        && query.modified_since_days.is_none()
+        && query.filter.is_none()
+        && query
+            .text
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
 }
 
 pub(super) fn file_matches_filter(
@@ -135,20 +152,17 @@ fn conditions(query: &FileListQuery) -> StoreResult<(String, Vec<SqlValue>)> {
         values.push(SqlValue::Text(cutoff(days)));
     }
     if let Some(scope) = query.virtual_folder {
+        // `IN` laisse SQLite partir de l'index `folder_id` : sans lui, un scan complet de `file` précède chaque test.
         match scope.id() {
             Some(folder) => {
                 predicates.push(
-                    "EXISTS (SELECT 1 FROM virtual_folder_file vf
-                             WHERE vf.file_id = f.id AND vf.folder_id = ?)"
+                    "f.id IN (SELECT vf.file_id FROM virtual_folder_file vf WHERE vf.folder_id = ?)"
                         .to_string(),
                 );
                 values.push(SqlValue::Integer(folder.0));
             }
             None => {
-                predicates.push(
-                    "NOT EXISTS (SELECT 1 FROM virtual_folder_file vf WHERE vf.file_id = f.id)"
-                        .to_string(),
-                );
+                predicates.push("f.id IN (SELECT r.file_id FROM root_file r)".to_string());
             }
         }
     }

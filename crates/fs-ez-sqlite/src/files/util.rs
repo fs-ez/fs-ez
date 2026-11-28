@@ -11,11 +11,11 @@ use crate::store::db;
 pub(super) const PARAM_BATCH: usize = 900;
 
 /// Taille de tranche pour un `IN` qui consomme déjà `extra` paramètres fixes.
-pub(super) fn chunk_len(extra: usize) -> usize {
+pub(crate) fn chunk_len(extra: usize) -> usize {
     PARAM_BATCH - extra
 }
 
-pub(super) fn placeholders(count: usize) -> String {
+pub(crate) fn placeholders(count: usize) -> String {
     let mut sql = String::with_capacity(count.saturating_mul(2));
     for index in 0..count {
         if index > 0 {

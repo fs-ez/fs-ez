@@ -56,6 +56,7 @@ impl App {
 
     /// Explicite, jamais appelé par un listing, ne touche jamais aux fichiers réels.
     pub fn repair(&self) -> Result<RepairReport, AppError> {
+        self.store.rebuild_root_files()?;
         let mut report = RepairReport::default();
         let mut pending: Vec<PendingRepair> = Vec::with_capacity(REPAIR_BATCH);
         for file in self.store.all_files()? {
