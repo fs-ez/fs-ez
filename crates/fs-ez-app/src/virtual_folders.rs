@@ -119,7 +119,7 @@ impl App {
         self.get_virtual_folder(id)?;
         let files = self.virtual_folder_files_recursive(id)?;
         let report = self.delete_files(&files)?;
-        // `delete_virtual_folder` recopie les fichiers restants dans `root_file` avant la cascade, aucun orphelin ne pointe vers un dossier supprimé.
+        // `delete_virtual_folder` remet les fichiers restants au sentinelle racine avant la cascade, aucun orphelin ne pointe vers un dossier supprimé.
         self.store.delete_virtual_folder(id)?;
         Ok(report)
     }

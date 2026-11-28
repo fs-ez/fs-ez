@@ -15,6 +15,8 @@ use crate::files::util::{chunk_len, placeholders};
 use crate::store::{SqliteStore, collect_rows, db, query_optional, with_immediate};
 
 const VIRTUAL_FOLDER_COLUMNS: &str = "id, parent_id, name, position, created_at, updated_at";
+/// Identifiant du dossier sentinelle : membership des fichiers racine, jamais exposé comme dossier.
+const ROOT_FOLDER_ID: i64 = 0;
 
 fn folder_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawFolder> {
     Ok(RawFolder {
@@ -48,7 +50,10 @@ fn decode(row: RawFolder) -> StoreResult<VirtualFolder> {
 }
 
 fn folder_by_id(conn: &Connection, id: VirtualFolderId) -> StoreResult<Option<VirtualFolder>> {
-    let sql = format!("SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder WHERE id = ?1");
+    // Sentinelle invisible : un id 0 ne désigne aucun dossier.
+    let sql = format!(
+        "SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder WHERE id = ?1 AND id <> {ROOT_FOLDER_ID}"
+    );
     query_optional(conn, &sql, [id.0], folder_from_row)?
         .map(decode)
         .transpose()
@@ -61,7 +66,7 @@ fn folder_by_parent_and_name(
 ) -> StoreResult<Option<VirtualFolder>> {
     let sql = format!(
         "SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder
-         WHERE parent_id IS ?1 AND name = ?2"
+         WHERE parent_id IS ?1 AND name = ?2 AND id <> {ROOT_FOLDER_ID}"
     );
     query_optional(
         conn,
@@ -95,7 +100,8 @@ fn ensure_folder(conn: &Connection, folder: Option<VirtualFolderId>) -> StoreRes
 fn folder_parents(
     conn: &Connection,
 ) -> StoreResult<HashMap<VirtualFolderId, Option<VirtualFolderId>>> {
-    let sql = format!("SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder");
+    let sql =
+        format!("SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder WHERE id <> {ROOT_FOLDER_ID}");
     let mut statement = db(conn.prepare(&sql))?;
     let rows = collect_rows(&mut statement, [], folder_from_row)?;
     drop(statement);
@@ -123,13 +129,6 @@ fn set_files_folder(
 ) -> StoreResult<()> {
     match folder {
         Some(folder) => {
-            for chunk in files.chunks(chunk_len(0)) {
-                let sql = format!(
-                    "DELETE FROM root_file WHERE file_id IN ({})",
-                    placeholders(chunk.len())
-                );
-                db(transaction.execute(&sql, params_from_iter(chunk.iter().map(|file| file.0))))?;
-            }
             for file in files {
                 db(transaction.execute(
                     "INSERT INTO virtual_folder_file(file_id, folder_id) VALUES (?1, ?2)
@@ -139,15 +138,13 @@ fn set_files_folder(
             }
         }
         None => {
+            // Détacher = membership remis au sentinelle racine, la ligne n'est jamais supprimée.
             for chunk in files.chunks(chunk_len(0)) {
-                let marks = placeholders(chunk.len());
-                let insert = format!(
-                    "INSERT OR IGNORE INTO root_file(file_id)
-                     SELECT id FROM file WHERE id IN ({marks})"
+                let sql = format!(
+                    "UPDATE virtual_folder_file SET folder_id = {ROOT_FOLDER_ID} WHERE file_id IN ({})",
+                    placeholders(chunk.len())
                 );
-                db(transaction.execute(&insert, params_from_iter(chunk.iter().map(|file| file.0))))?;
-                let delete = format!("DELETE FROM virtual_folder_file WHERE file_id IN ({marks})");
-                db(transaction.execute(&delete, params_from_iter(chunk.iter().map(|file| file.0))))?;
+                db(transaction.execute(&sql, params_from_iter(chunk.iter().map(|file| file.0))))?;
             }
         }
     }
@@ -189,6 +186,7 @@ impl VirtualFolderStore for SqliteStore {
         self.with_conn(|conn| {
             let sql = format!(
                 "SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder
+                 WHERE id <> {ROOT_FOLDER_ID}
                  ORDER BY COALESCE(parent_id, 0), position, id"
             );
             let mut statement = db(conn.prepare(&sql))?;
@@ -255,18 +253,21 @@ impl VirtualFolderStore for SqliteStore {
     }
 
     fn delete_virtual_folder(&self, id: VirtualFolderId) -> StoreResult<bool> {
+        if id.0 == ROOT_FOLDER_ID {
+            return Err(StoreError::NotFound("virtual folder"));
+        }
         self.with_conn_mut(|conn| {
             with_immediate(conn, |transaction| {
-                // Les fichiers dont l'unlink a échoué passent à la racine avant la cascade du dossier.
+                // Les fichiers restants repassent au sentinelle racine avant la cascade du dossier.
                 db(transaction.execute(
                     "WITH RECURSIVE subtree(id) AS (
                        SELECT ?1
                        UNION ALL
                        SELECT v.id FROM virtual_folder v JOIN subtree s ON v.parent_id = s.id
                      )
-                     INSERT OR IGNORE INTO root_file(file_id)
-                     SELECT vf.file_id FROM virtual_folder_file vf JOIN subtree s ON vf.folder_id = s.id",
-                    [id.0],
+                     UPDATE virtual_folder_file SET folder_id = ?2
+                     WHERE folder_id IN (SELECT id FROM subtree)",
+                    params![id.0, ROOT_FOLDER_ID],
                 ))?;
                 let changed =
                     db(transaction.execute("DELETE FROM virtual_folder WHERE id = ?1", [id.0]))?;
@@ -300,7 +301,9 @@ impl VirtualFolderStore for SqliteStore {
                 [file.0],
                 |row| row.get(0),
             )?;
-            Ok(value.map(VirtualFolderId))
+            Ok(value
+                .filter(|folder| *folder != ROOT_FOLDER_ID)
+                .map(VirtualFolderId))
         })
     }
 
@@ -330,7 +333,10 @@ impl VirtualFolderStore for SqliteStore {
                      WHERE m.folder_id = ?1 ORDER BY f.id",
                     vec![SqlValue::Integer(folder.0)],
                 ),
-                None => ("SELECT file_id FROM root_file ORDER BY file_id", Vec::new()),
+                None => (
+                    "SELECT file_id FROM virtual_folder_file WHERE folder_id = 0 ORDER BY file_id",
+                    Vec::new(),
+                ),
             };
             let mut statement = db(conn.prepare(sql))?;
             let rows = collect_rows(&mut statement, params_from_iter(values.iter()), |row| {
@@ -340,13 +346,12 @@ impl VirtualFolderStore for SqliteStore {
         })
     }
 
-    fn rebuild_root_files(&self) -> StoreResult<u64> {
+    fn rebuild_root_memberships(&self) -> StoreResult<u64> {
         self.with_conn_mut(|conn| {
             with_immediate(conn, |transaction| {
-                db(transaction.execute("DELETE FROM root_file", []))?;
                 let changed = db(transaction.execute(
-                    "INSERT INTO root_file(file_id)
-                     SELECT f.id FROM file f
+                    "INSERT OR IGNORE INTO virtual_folder_file(file_id, folder_id)
+                     SELECT f.id, 0 FROM file f
                      WHERE NOT EXISTS (
                        SELECT 1 FROM virtual_folder_file vf WHERE vf.file_id = f.id
                      )",

@@ -1,6 +1,6 @@
 //! Listing et comptages de `FileStore`.
 
-use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField, VirtualFolderScope};
+use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
 use fs_ez_store::{FileListQuery, Page, StoreError, StoreResult};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
@@ -65,26 +65,39 @@ pub(super) fn count_matching(store: &SqliteStore, filter: &FilterExpr) -> StoreR
 /// Même prédicats que `list_files`, sans offset ni limite.
 pub(super) fn count_files_query(store: &SqliteStore, query: &FileListQuery) -> StoreResult<u64> {
     query.validate()?;
-    // Racine nue : `root_file` ne contient que les fichiers racine, le comptage suit sa taille.
-    if is_bare_root_scope(query) {
-        return store.with_conn(|conn| count(conn, "SELECT COUNT(*) FROM root_file", []));
+    // Portée nue : un `COUNT(*)` sur l'index `folder_id` évite de parcourir `file`.
+    if let Some(folder) = bare_folder_scope(query) {
+        return store.with_conn(|conn| {
+            count(
+                conn,
+                "SELECT COUNT(*) FROM virtual_folder_file WHERE folder_id = ?1",
+                [folder],
+            )
+        });
     }
-    let (where_sql, values) = conditions(query)?;
-    let sql = format!("SELECT COUNT(*) FROM file f{where_sql}");
-    store.with_conn(|conn| count(conn, &sql, params_from_iter(values.iter())))
+    let conditions = conditions(query)?;
+    let sql = format!(
+        "SELECT COUNT(*) FROM {}{}",
+        from_clause(&conditions),
+        conditions.where_sql
+    );
+    store.with_conn(|conn| count(conn, &sql, params_from_iter(conditions.values.iter())))
 }
 
-/// Racine sans aucun autre filtre : seule cette forme autorise le comptage direct de `root_file`.
-fn is_bare_root_scope(query: &FileListQuery) -> bool {
-    query.virtual_folder == Some(VirtualFolderScope::Root)
-        && !query.untagged
+/// Portée dossier ou racine sans aucun autre filtre : seule cette forme autorise le comptage direct.
+fn bare_folder_scope(query: &FileListQuery) -> Option<i64> {
+    let folder = query
+        .virtual_folder
+        .map(|scope| scope.id().map_or(0, |folder| folder.0))?;
+    let bare = !query.untagged
         && query.tagged_since_days.is_none()
         && query.modified_since_days.is_none()
         && query.filter.is_none()
         && query
             .text
             .as_deref()
-            .is_none_or(|text| text.trim().is_empty())
+            .is_none_or(|text| text.trim().is_empty());
+    bare.then_some(folder)
 }
 
 pub(super) fn file_matches_filter(
@@ -102,15 +115,18 @@ pub(super) fn file_matches_filter(
 }
 
 fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page<FileWithTags>> {
-    let (where_sql, mut values) = conditions(query)?;
+    let conditions = conditions(query)?;
+    let from = from_clause(&conditions);
+    let mut values = conditions.values;
     let limit =
         i64::try_from(query.limit + 1).map_err(|_| StoreError::Invalid("limit".to_string()))?;
     let offset =
         i64::try_from(query.offset).map_err(|_| StoreError::Invalid("offset".to_string()))?;
     values.push(SqlValue::Integer(limit));
     values.push(SqlValue::Integer(offset));
+    let where_sql = &conditions.where_sql;
     let sql = format!(
-        "SELECT {FILE_COLUMNS} FROM file f{where_sql} ORDER BY {} LIMIT ? OFFSET ?",
+        "SELECT {FILE_COLUMNS} FROM {from} {where_sql} ORDER BY {} LIMIT ? OFFSET ?",
         order_by(query)
     );
     let mut statement = db(conn.prepare(&sql))?;
@@ -137,9 +153,16 @@ fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page
     Ok(Page { items, next_offset })
 }
 
-fn conditions(query: &FileListQuery) -> StoreResult<(String, Vec<SqlValue>)> {
+struct Conditions {
+    where_sql: String,
+    values: Vec<SqlValue>,
+    membership: bool,
+}
+
+fn conditions(query: &FileListQuery) -> StoreResult<Conditions> {
     let mut predicates: Vec<String> = Vec::new();
     let mut values: Vec<SqlValue> = Vec::new();
+    let mut membership = false;
     if query.untagged {
         predicates.push(UNTAGGED_SQL.to_string());
     }
@@ -152,19 +175,10 @@ fn conditions(query: &FileListQuery) -> StoreResult<(String, Vec<SqlValue>)> {
         values.push(SqlValue::Text(cutoff(days)));
     }
     if let Some(scope) = query.virtual_folder {
-        // `IN` laisse SQLite partir de l'index `folder_id` : sans lui, un scan complet de `file` précède chaque test.
-        match scope.id() {
-            Some(folder) => {
-                predicates.push(
-                    "f.id IN (SELECT vf.file_id FROM virtual_folder_file vf WHERE vf.folder_id = ?)"
-                        .to_string(),
-                );
-                values.push(SqlValue::Integer(folder.0));
-            }
-            None => {
-                predicates.push("f.id IN (SELECT r.file_id FROM root_file r)".to_string());
-            }
-        }
+        // Un membership par fichier : le join laisse SQLite partir de `folder_id`, racine = sentinelle 0.
+        membership = true;
+        predicates.push("vf.folder_id = ?".to_string());
+        values.push(SqlValue::Integer(scope.id().map_or(0, |folder| folder.0)));
     }
     if let Some(filter) = &query.filter {
         let (predicate, filter_values) = query_sql::filter_predicate(filter)?;
@@ -183,7 +197,20 @@ fn conditions(query: &FileListQuery) -> StoreResult<(String, Vec<SqlValue>)> {
     } else {
         format!(" WHERE {}", predicates.join(" AND "))
     };
-    Ok((where_sql, values))
+    Ok(Conditions {
+        where_sql,
+        values,
+        membership,
+    })
+}
+
+/// Un membership unique par fichier garantit le join sans doublon.
+fn from_clause(conditions: &Conditions) -> &'static str {
+    if conditions.membership {
+        "file f JOIN virtual_folder_file vf ON vf.file_id = f.id"
+    } else {
+        "file f"
+    }
 }
 
 /// Les modes récents imposent leur ordre : date de tag ou date de fichier, plus récent d'abord.

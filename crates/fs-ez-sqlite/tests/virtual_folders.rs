@@ -3,7 +3,7 @@
 mod common;
 
 use common::{insert, store};
-use fs_ez_core::{FileId, Sort, SortDir, SortField, VirtualFolderScope};
+use fs_ez_core::{FileId, Sort, SortDir, SortField, VirtualFolderId, VirtualFolderScope};
 use fs_ez_store::{FileListQuery, FileStore, StoreError, VirtualFolderStore};
 use time::OffsetDateTime;
 
@@ -192,8 +192,10 @@ fn deleting_a_folder_with_files_returns_them_to_the_root() {
 }
 
 #[test]
-fn rebuild_root_files_keeps_the_complement_exact() {
-    let store = store();
+fn rebuild_root_memberships_inserts_only_the_missing_ones() {
+    let dir = tempfile::tempdir().expect("repertoire");
+    let path = dir.path().join("fs-ez.db");
+    let store = fs_ez_sqlite::SqliteStore::open(&path).expect("base");
     let folder = store
         .create_virtual_folder(None, "Dossier")
         .expect("dossier");
@@ -204,12 +206,55 @@ fn rebuild_root_files_keeps_the_complement_exact() {
         .attach_files_to_folder(&[nested], Some(folder.id))
         .expect("rattachement");
 
-    assert_eq!(store.rebuild_root_files().expect("reconstruction"), 1);
+    let conn = rusqlite::Connection::open(&path).expect("connexion directe");
+    conn.execute(
+        "DELETE FROM virtual_folder_file WHERE file_id = ?1",
+        [root.0],
+    )
+    .expect("membership retire");
+    drop(conn);
+
+    assert_eq!(store.rebuild_root_memberships().expect("reconstruction"), 1);
     assert_eq!(
         store.files_in_virtual_folder(None).expect("racine"),
         vec![root]
     );
-    assert_eq!(store.rebuild_root_files().expect("idempotent"), 1);
+    assert_eq!(
+        store.folder_of_file(nested).expect("dossier"),
+        Some(folder.id),
+        "un membership existant n'est jamais supprimé"
+    );
+    assert_eq!(store.rebuild_root_memberships().expect("idempotent"), 0);
+}
+
+#[test]
+fn inserted_file_is_a_root_member_and_the_sentinel_stays_hidden() {
+    let store = store();
+    let folder = store
+        .create_virtual_folder(None, "Dossier")
+        .expect("dossier");
+    let file = insert(&store, "/f", None, 1, OffsetDateTime::now_utc());
+
+    assert_eq!(store.folder_of_file(file).expect("dossier"), None);
+    assert_eq!(
+        store.files_in_virtual_folder(None).expect("racine"),
+        vec![file]
+    );
+    assert_eq!(
+        store
+            .get_virtual_folder(VirtualFolderId(0))
+            .expect("sentinelle"),
+        None
+    );
+    assert_eq!(
+        store
+            .list_virtual_folders()
+            .expect("dossiers")
+            .into_iter()
+            .map(|listed| listed.id)
+            .collect::<Vec<_>>(),
+        vec![folder.id]
+    );
 }
 
 #[test]

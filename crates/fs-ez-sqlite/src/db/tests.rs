@@ -34,7 +34,7 @@ fn file_id(conn: &Connection, path: &str) -> rusqlite::Result<i64> {
 fn open_applies_pragmas_and_migration() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let conn = open(&dir.path().join("fs-ez.db"))?;
-    assert_eq!(schema_version(&conn)?, 3);
+    assert_eq!(schema_version(&conn)?, 4);
     let journal: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
     assert_eq!(journal, "wal");
     let foreign_keys: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
@@ -51,7 +51,7 @@ fn reopen_keeps_schema_and_data() -> Result<(), Box<dyn std::error::Error>> {
         insert_file(&conn, "/a", None)?;
     }
     let conn = open(&path)?;
-    assert_eq!(schema_version(&conn)?, 3);
+    assert_eq!(schema_version(&conn)?, 4);
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM file", [], |row| row.get(0))?;
     assert_eq!(count, 1);
     Ok(())
@@ -67,7 +67,7 @@ fn migration_adds_api_token_credential_generation() -> Result<(), Box<dyn std::e
         conn.pragma_update(None, "user_version", 1)?;
     }
     let conn = open(&path)?;
-    assert_eq!(schema_version(&conn)?, 3);
+    assert_eq!(schema_version(&conn)?, 4);
     conn.execute(
         "INSERT INTO api_token(name, token_hash, created_at) VALUES ('old', 'hash', ?1)",
         [NOW],
@@ -84,7 +84,7 @@ fn migration_adds_api_token_credential_generation() -> Result<(), Box<dyn std::e
 #[test]
 fn in_memory_has_all_tables() -> Result<(), Box<dyn std::error::Error>> {
     let conn = open_in_memory()?;
-    assert_eq!(schema_version(&conn)?, 3);
+    assert_eq!(schema_version(&conn)?, 4);
     let mut statement = conn.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
     )?;
@@ -97,7 +97,6 @@ fn in_memory_has_all_tables() -> Result<(), Box<dyn std::error::Error>> {
             "api_token",
             "file",
             "file_tag",
-            "root_file",
             "saved_view",
             "session",
             "setting",
@@ -233,7 +232,7 @@ fn read_only_pending_migration_is_refused_without_writing() -> Result<(), Box<dy
     }
     let error = open_read_only(&path).expect_err("migration manquante acceptee");
     assert!(
-        matches!(error, SqliteError::MigrationRequired(1, 3)),
+        matches!(error, SqliteError::MigrationRequired(1, 4)),
         "{error}"
     );
     let conn = Connection::open(&path)?;
@@ -285,7 +284,7 @@ fn read_schema_version_is_lenient_and_creates_nothing() -> Result<(), Box<dyn st
     assert!(!path.exists());
 
     drop(open(&path)?);
-    assert_eq!(read_schema_version(&path)?, Some(3));
+    assert_eq!(read_schema_version(&path)?, Some(4));
     Ok(())
 }
 

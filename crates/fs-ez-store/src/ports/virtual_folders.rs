@@ -42,6 +42,6 @@ pub trait VirtualFolderStore {
     ) -> StoreResult<usize>;
     /// Identifiants des fichiers directement membres, ordre stable par identifiant.
     fn files_in_virtual_folder(&self, folder: Option<VirtualFolderId>) -> StoreResult<Vec<FileId>>;
-    /// Reconstruit la table dérivée des fichiers racine, idempotent.
-    fn rebuild_root_files(&self) -> StoreResult<u64>;
+    /// Insère les memberships racine manquants sans supprimer les existants, idempotent.
+    fn rebuild_root_memberships(&self) -> StoreResult<u64>;
 }

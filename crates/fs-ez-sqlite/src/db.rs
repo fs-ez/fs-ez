@@ -18,6 +18,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("migrations/002_api_token_credential_generation.sql"),
     ),
     (3, include_str!("migrations/003_root_file.sql")),
+    (4, include_str!("migrations/004_root_sentinel.sql")),
 ];
 
 /// Base ouverte avec son parent epingle : le parent fige le dossier, pas les inodes `-wal`/`-shm` qu'un `unlink` par nom peut remplacer.

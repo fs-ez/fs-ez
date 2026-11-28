@@ -29,7 +29,7 @@ fn schema_version_reads_migrated_database() {
     let dir = tempfile::tempdir().expect("repertoire");
     let path = dir.path().join("fs-ez.db");
     SqliteStore::open(&path).expect("base initialisee");
-    assert_eq!(SqliteStore::schema_version(&path).expect("version"), 3);
+    assert_eq!(SqliteStore::schema_version(&path).expect("version"), 4);
 }
 
 #[test]
