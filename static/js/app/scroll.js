@@ -112,8 +112,34 @@
     }
     /* Suppression massive : l'ancre d'avant le swap dépasse la nouvelle liste. */
     var index = clamp(anchor.index, 0, Math.max(0, target.total - 1));
-    applyListSpacers(target, index, target.count);
-    window.scrollTo(0, listOrigin(target) + index * target.rowHeight + anchor.offset);
+    var position = {
+      row: index,
+      rows: Math.max(1, Math.ceil((window.innerHeight || 0) / target.rowHeight))
+    };
+    /* Le rendu initial commence à 0 : charge la plage de l'ancre pour accorder lignes et spacers. */
+    target.restore = { index: index, offset: anchor.offset };
+    requestRange(target, targetRange(target, position));
+  }
+
+  /* Rafraîchissement de la même liste : `/partials/files_page` ou URL identique, sinon navigation. */
+  function samePageSwap(event) {
+    var config = event.detail && event.detail.requestConfig;
+    var path = config && config.path;
+    if (!path) {
+      return false;
+    }
+    if (path.indexOf("/partials/files_page") === 0) {
+      return true;
+    }
+    try {
+      var url = new URL(path, window.location.origin);
+      return (
+        url.pathname === window.location.pathname &&
+        url.search === window.location.search
+      );
+    } catch (error) {
+      return false;
+    }
   }
 
   /* Position verticale de la liste calculée une fois par frame pour les deux consommateurs. */
@@ -208,6 +234,15 @@
     }
     if (app.lastSelectRow && !document.contains(app.lastSelectRow)) {
       app.lastSelectRow = null;
+    }
+    /* Ancre restaurée une fois la plage chargée : scroll sur des hauteurs réelles. */
+    if (list.restore) {
+      var restore = list.restore;
+      list.restore = null;
+      window.scrollTo(
+        0,
+        listOrigin(list) + restore.index * list.rowHeight + restore.offset
+      );
     }
   }
 
@@ -329,7 +364,8 @@
       first: 0,
       count: rows.length,
       generation: 0,
-      controller: null
+      controller: null,
+      restore: null
     };
   }
 
@@ -523,7 +559,13 @@
         return;
       }
     }
-    pendingAnchor = captureAnchor();
+    /* Navigation vers une autre vue : l'ancre de l'ancienne liste ne désigne pas la nouvelle. */
+    if (samePageSwap(event)) {
+      pendingAnchor = captureAnchor();
+    } else {
+      pendingAnchor = null;
+      window.scrollTo(0, 0);
+    }
     destroy();
   });
   document.body.addEventListener("htmx:afterSwap", function (event) {

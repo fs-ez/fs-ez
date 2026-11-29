@@ -36,3 +36,16 @@ fn scroll_js_clamps_stale_anchor_after_bulk_delete() {
     assert!(js.contains("clamp(anchor.index"));
     assert!(js.contains("clamp(first"));
 }
+
+#[test]
+fn scroll_js_drops_anchor_outside_same_page_refresh() {
+    let js = static_source("static/js/app/scroll.js");
+    assert!(js.contains("function samePageSwap"));
+    assert!(js.contains("requestConfig.path"));
+    assert!(js.contains("/partials/files_page"));
+    assert!(js.contains("pendingAnchor = null"));
+    assert!(js.contains("window.scrollTo(0, 0)"));
+    assert!(js.contains("target.restore"));
+    assert!(js.contains("list.restore"));
+    assert!(js.contains("requestRange(target, targetRange(target, position))"));
+}
