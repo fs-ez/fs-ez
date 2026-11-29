@@ -6,6 +6,11 @@ use crate::error::StoreResult;
 
 pub trait VirtualFolderStore {
     fn list_virtual_folders(&self) -> StoreResult<Vec<VirtualFolder>>;
+    /// Enfants directs seulement, sans reconstruire l'arbre complet.
+    fn virtual_folder_children(
+        &self,
+        parent: Option<VirtualFolderId>,
+    ) -> StoreResult<Vec<VirtualFolder>>;
     fn get_virtual_folder(&self, id: VirtualFolderId) -> StoreResult<Option<VirtualFolder>>;
     /// Dossier de même parent et même nom, comparaison exacte.
     fn find_virtual_folder(

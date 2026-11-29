@@ -282,3 +282,91 @@ fn root_target_is_an_empty_parent() {
         None
     );
 }
+
+#[test]
+fn virtual_folder_children_returns_only_direct_children() {
+    let store = store();
+    let root = store.create_virtual_folder(None, "Racine").expect("racine");
+    let sibling = store.create_virtual_folder(None, "Voisin").expect("voisin");
+    let child = store
+        .create_virtual_folder(Some(root.id), "Enfant")
+        .expect("enfant");
+    let grandchild = store
+        .create_virtual_folder(Some(child.id), "Petit")
+        .expect("petit-enfant");
+
+    let ids = |parent: Option<VirtualFolderId>| {
+        store
+            .virtual_folder_children(parent)
+            .expect("enfants")
+            .into_iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(None), vec![root.id, sibling.id]);
+    assert_eq!(ids(Some(root.id)), vec![child.id]);
+    assert_eq!(ids(Some(child.id)), vec![grandchild.id]);
+    assert!(ids(Some(grandchild.id)).is_empty());
+}
+
+#[test]
+fn virtual_folder_children_keeps_position_order_and_hides_the_sentinel() {
+    let store = store();
+    let first = store.create_virtual_folder(None, "Zebre").expect("zebre");
+    let second = store.create_virtual_folder(None, "Alpha").expect("alpha");
+    let at = OffsetDateTime::now_utc();
+    let file = insert(&store, "/root.txt", None, 1, at);
+
+    assert_eq!(store.folder_of_file(file).expect("dossier"), None);
+    assert_eq!(
+        store
+            .virtual_folder_children(None)
+            .expect("racine")
+            .into_iter()
+            .map(|folder| folder.id)
+            .collect::<Vec<_>>(),
+        vec![first.id, second.id],
+        "ordre de position, sentinelle 0 exclue"
+    );
+}
+
+#[test]
+fn folder_listing_paginates_in_membership_order() {
+    let store = store();
+    let folder = store
+        .create_virtual_folder(None, "Dossier")
+        .expect("dossier");
+    let at = OffsetDateTime::now_utc();
+    let ids: Vec<_> = (0..5)
+        .map(|index| insert(&store, &format!("/f{index}"), None, 1, at))
+        .collect();
+    let mut reversed = ids.clone();
+    reversed.reverse();
+    store
+        .attach_files_to_folder(&reversed, Some(folder.id))
+        .expect("rattachement");
+
+    let sort = Sort {
+        field: SortField::Id,
+        dir: SortDir::Asc,
+    };
+    let page = |offset: usize, limit: usize| {
+        let query = FileListQuery {
+            virtual_folder: Some(VirtualFolderScope::Folder(folder.id)),
+            offset,
+            ..FileListQuery::new(sort, limit)
+        };
+        let page = store.list_files(&query).expect("page");
+        (
+            page.items
+                .iter()
+                .map(|item| item.file.id)
+                .collect::<Vec<_>>(),
+            page.next_offset,
+        )
+    };
+
+    assert_eq!(page(0, 2), (ids[0..2].to_vec(), Some(2)));
+    assert_eq!(page(2, 2), (ids[2..4].to_vec(), Some(4)));
+    assert_eq!(page(4, 2), (ids[4..5].to_vec(), None));
+}

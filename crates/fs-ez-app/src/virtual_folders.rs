@@ -33,7 +33,9 @@ impl App {
         &self,
         parent: Option<VirtualFolderId>,
     ) -> Result<Vec<VirtualFolder>, AppError> {
-        Ok(self.folder_tree()?.children(parent))
+        let mut children = self.store.virtual_folder_children(parent)?;
+        sort_siblings(&mut children);
+        Ok(children)
     }
 
     /// Fenêtre d'enfants directs et total, pour la liste à scroll virtuel.
@@ -43,7 +45,7 @@ impl App {
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<VirtualFolder>, usize), AppError> {
-        let children = self.folder_tree()?.children(parent);
+        let children = self.virtual_folder_children(parent)?;
         let total = children.len();
         Ok((
             children.into_iter().skip(offset).take(limit).collect(),
@@ -238,6 +240,11 @@ impl App {
     }
 }
 
+/// Ordre d'affichage des frères, partagé par l'arbre complet et la requête directe.
+fn sort_siblings(siblings: &mut [VirtualFolder]) {
+    siblings.sort_by_key(|folder| (folder.name.to_lowercase(), folder.id));
+}
+
 /// Arborescence en mémoire : parents pour valider, enfants triés pour naviguer.
 struct VirtualFolderTree {
     parents: HashMap<VirtualFolderId, Option<VirtualFolderId>>,
@@ -253,17 +260,13 @@ impl VirtualFolderTree {
             children.entry(folder.parent).or_default().push(folder);
         }
         for siblings in children.values_mut() {
-            siblings.sort_by_key(|folder| (folder.name.to_lowercase(), folder.id));
+            sort_siblings(siblings);
         }
         Self { parents, children }
     }
 
     fn contains(&self, id: VirtualFolderId) -> bool {
         self.parents.contains_key(&id)
-    }
-
-    fn children(&self, parent: Option<VirtualFolderId>) -> Vec<VirtualFolder> {
-        self.children.get(&parent).cloned().unwrap_or_default()
     }
 
     fn children_ids(&self, parent: VirtualFolderId) -> impl Iterator<Item = VirtualFolderId> + '_ {

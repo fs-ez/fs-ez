@@ -390,3 +390,47 @@ fn imported_virtual_folder_names_drop_invisible_formats() {
     assert_eq!(parent.name, "admin?");
     assert!(!parent.name.contains('\u{E0041}'));
 }
+
+#[test]
+fn virtual_folder_children_are_direct_and_sorted_case_insensitively() {
+    let harness = Harness::new();
+    let beta = create(&harness, None, "beta");
+    create(&harness, None, "Alpha");
+    create(&harness, None, "alpha");
+    let child = create(&harness, Some(beta.id), "Enfant");
+    let grandchild = create(&harness, Some(child.id), "Petit");
+
+    let names = |parent: Option<VirtualFolderId>| {
+        harness
+            .app
+            .virtual_folder_children(parent)
+            .expect("enfants")
+            .into_iter()
+            .map(|folder| folder.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(None), vec!["Alpha", "alpha", "beta"]);
+    assert_eq!(names(Some(beta.id)), vec!["Enfant"]);
+    assert_eq!(names(Some(child.id)), vec!["Petit"]);
+    assert!(names(Some(grandchild.id)).is_empty(), "feuille vide");
+}
+
+#[test]
+fn empty_virtual_folder_has_no_direct_children() {
+    let harness = Harness::new();
+    let folder = create(&harness, None, "Vide");
+
+    assert!(
+        harness
+            .app
+            .virtual_folder_children(Some(folder.id))
+            .expect("enfants")
+            .is_empty()
+    );
+    let (window, total) = harness
+        .app
+        .virtual_folder_children_page(Some(folder.id), 0, 10)
+        .expect("fenêtre");
+    assert!(window.is_empty());
+    assert_eq!(total, 0);
+}

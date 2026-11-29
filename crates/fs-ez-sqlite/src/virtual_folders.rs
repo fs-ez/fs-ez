@@ -195,6 +195,26 @@ impl VirtualFolderStore for SqliteStore {
         })
     }
 
+    fn virtual_folder_children(
+        &self,
+        parent: Option<VirtualFolderId>,
+    ) -> StoreResult<Vec<VirtualFolder>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {VIRTUAL_FOLDER_COLUMNS} FROM virtual_folder
+                 WHERE id <> {ROOT_FOLDER_ID} AND parent_id IS ?1
+                 ORDER BY position, id"
+            );
+            let mut statement = db(conn.prepare(&sql))?;
+            let rows = collect_rows(
+                &mut statement,
+                [parent.map(|parent| parent.0)],
+                folder_from_row,
+            )?;
+            rows.into_iter().map(decode).collect()
+        })
+    }
+
     fn get_virtual_folder(&self, id: VirtualFolderId) -> StoreResult<Option<VirtualFolder>> {
         self.with_conn(|conn| folder_by_id(conn, id))
     }

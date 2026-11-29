@@ -145,6 +145,8 @@ fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page
     let from = from_clause(&conditions);
     // L'index `file_tag` rend l'ordre par `file_id` gratuit, la table `file` ne le prouve pas.
     let tag_drive = conditions.tag_drive.is_some();
+    // L'index de membership suit `file_id`, `vf.file_id = f.id`, même ordre sans tri.
+    let folder_drive = conditions.membership;
     let mut values = conditions.values;
     let limit =
         i64::try_from(query.limit + 1).map_err(|_| StoreError::Invalid("limit".to_string()))?;
@@ -155,7 +157,7 @@ fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page
     let where_sql = &conditions.where_sql;
     let sql = format!(
         "SELECT {FILE_COLUMNS} FROM {from} {where_sql} ORDER BY {} LIMIT ? OFFSET ?",
-        order_by(query, tag_drive)
+        order_by(query, tag_drive, folder_drive)
     );
     let mut statement = db(conn.prepare(&sql))?;
     let mut files = collect_rows(
@@ -263,7 +265,7 @@ fn from_clause(conditions: &Conditions) -> String {
 }
 
 /// Les modes récents imposent leur ordre : date de tag ou date de fichier, plus récent d'abord.
-fn order_by(query: &FileListQuery, tag_drive: bool) -> String {
+fn order_by(query: &FileListQuery, tag_drive: bool, folder_drive: bool) -> String {
     if query.tagged_since_days.is_some() {
         return "COALESCE((SELECT MAX(ft.created_at) FROM file_tag ft WHERE ft.file_id = f.id), '') DESC, f.id DESC".to_string();
     }
@@ -277,6 +279,8 @@ fn order_by(query: &FileListQuery, tag_drive: bool) -> String {
         "DESC"
     };
     match sort.field {
+        // `vf.file_id` suit l'index de membership, `vf.file_id = f.id` : ordre identique, aucun tri.
+        SortField::Id if folder_drive => format!("vf.file_id {direction}"),
         // `drive.file_id` suit l'index `file_tag(tag_id, file_id)`, aucun tri temporaire.
         SortField::Id if tag_drive => format!("drive.file_id {direction}"),
         SortField::Id => format!("f.id {direction}"),
