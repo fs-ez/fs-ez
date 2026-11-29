@@ -253,6 +253,14 @@ pub(super) fn find_file_by_name(
     })
 }
 
+pub(super) fn find_files_by_name(store: &SqliteStore, name: &str) -> StoreResult<Vec<FileRecord>> {
+    store.with_conn(|conn| {
+        let sql = format!("SELECT {FILE_COLUMNS} FROM file f WHERE f.name = ?1 ORDER BY f.id");
+        let mut statement = db(conn.prepare(&sql))?;
+        collect_rows(&mut statement, [name], file_from_row)
+    })
+}
+
 pub(super) fn find_file_by_fingerprint(
     store: &SqliteStore,
     fp: &Fingerprint,

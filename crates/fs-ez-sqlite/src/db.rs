@@ -19,6 +19,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (3, include_str!("migrations/003_root_file.sql")),
     (4, include_str!("migrations/004_root_sentinel.sql")),
+    (5, include_str!("migrations/005_tag_listing_index.sql")),
 ];
 
 /// Base ouverte avec son parent epingle : le parent fige le dossier, pas les inodes `-wal`/`-shm` qu'un `unlink` par nom peut remplacer.
@@ -180,12 +181,19 @@ fn configure(conn: &Connection) -> Result<(), SqliteError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // Cache et mmap bornes : la base tient en page cache sans dependre du disque.
+    conn.pragma_update(None, "cache_size", -131_072)?;
+    conn.pragma_update(None, "mmap_size", 536_870_912i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(())
 }
 
 fn configure_read_only(conn: &Connection) -> Result<(), SqliteError> {
     conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "cache_size", -131_072)?;
+    conn.pragma_update(None, "mmap_size", 536_870_912i64)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(())
 }

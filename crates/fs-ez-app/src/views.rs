@@ -198,6 +198,11 @@ impl App {
     pub fn count_filter(&self, filter: &FilterExpr) -> Result<u64, AppError> {
         Ok(self.store.count_matching(filter)?)
     }
+
+    /// Vrai si le filtre sélectionne au moins un fichier, sans compter le reste.
+    pub fn filter_exists(&self, filter: &FilterExpr) -> Result<bool, AppError> {
+        Ok(self.store.exists_matching(filter)?)
+    }
 }
 
 fn required_filter(filter: Option<FilterExpr>) -> Result<FilterExpr, AppError> {

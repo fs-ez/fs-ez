@@ -87,7 +87,7 @@ impl SelectionCache {
             return Ok(value);
         }
         let filter = FilterExpr::all_tags(&tag_names(tags)).ok_or(FsError::NotFound)?;
-        let exists = app.count_filter(&filter).map_err(fs_error)? != 0;
+        let exists = app.filter_exists(&filter).map_err(fs_error)?;
         self.store(&key, |entry| entry.exists = Some(exists));
         Ok(exists)
     }

@@ -103,3 +103,30 @@ fn tag_normalization_rename_conflict_and_colors() {
         .collect();
     assert_eq!(names, vec!["Archive", "autre"]);
 }
+
+#[test]
+fn tags_for_filter_single_tag_returns_cooccurring_tags() {
+    let store = store();
+    let at = datetime!(2026-01-01 00:00 UTC);
+    let both = insert(&store, "/both", None, 0, at);
+    let alpha_only = insert(&store, "/alpha", None, 0, at);
+    let beta_only = insert(&store, "/beta", None, 0, at);
+    let alpha = tag(&store, "alpha");
+    let beta = tag(&store, "beta");
+    store.apply_tag(both, alpha, true, at).expect("alpha");
+    store.apply_tag(both, beta, true, at).expect("beta");
+    store.apply_tag(alpha_only, alpha, true, at).expect("alpha");
+    store.apply_tag(beta_only, beta, true, at).expect("beta");
+
+    let filter = FilterExpr::all_tags(&["alpha".to_string()]).expect("filtre alpha");
+    let names: Vec<String> = store
+        .tags_for_filter(&filter)
+        .expect("co-occurrence")
+        .into_iter()
+        .map(|tag| tag.name)
+        .collect();
+    assert_eq!(names, vec!["alpha", "beta"]);
+
+    let empty = FilterExpr::all_tags(&["vide".to_string()]).expect("filtre vide");
+    assert!(store.tags_for_filter(&empty).expect("vide").is_empty());
+}

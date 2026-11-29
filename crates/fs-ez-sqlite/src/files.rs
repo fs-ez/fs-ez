@@ -54,6 +54,10 @@ impl FileStore for SqliteStore {
         write::find_file_by_name(self, name)
     }
 
+    fn find_files_by_name(&self, name: &str) -> StoreResult<Vec<FileRecord>> {
+        write::find_files_by_name(self, name)
+    }
+
     fn find_file_by_fingerprint(&self, fp: &Fingerprint) -> StoreResult<Option<FileRecord>> {
         write::find_file_by_fingerprint(self, fp)
     }
@@ -145,6 +149,10 @@ impl FileStore for SqliteStore {
 
     fn count_matching(&self, filter: &FilterExpr) -> StoreResult<u64> {
         listing::count_matching(self, filter)
+    }
+
+    fn exists_matching(&self, filter: &FilterExpr) -> StoreResult<bool> {
+        listing::exists_matching(self, filter)
     }
 
     fn file_matches_filter(&self, id: FileId, filter: &FilterExpr) -> StoreResult<bool> {

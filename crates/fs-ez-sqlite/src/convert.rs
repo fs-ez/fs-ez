@@ -12,8 +12,7 @@ use time::OffsetDateTime;
 use time::UtcOffset;
 
 /// Colonnes de `file` dans l'ordre attendu par `file_from_row`.
-pub(crate) const FILE_COLUMNS: &str =
-    "id, path, path_display, name, dir, size, mtime, kind, fingerprint, created_at, updated_at";
+pub(crate) const FILE_COLUMNS: &str = "f.id, f.path, f.path_display, f.name, f.dir, f.size, f.mtime, f.kind, f.fingerprint, f.created_at, f.updated_at";
 
 /// Position stockée pour un index d'ordre, jamais de troncature silencieuse.
 pub(crate) fn position_from_index(index: usize) -> Result<i64, StoreError> {

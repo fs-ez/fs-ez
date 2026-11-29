@@ -21,6 +21,9 @@ const GROUP_JOIN: &str = "LEFT JOIN tag_group_member m ON m.tag_id = t.id
 /// Ordre commun : groupe, membre, nom normalisé.
 const GROUP_ORDER: &str = "ORDER BY g.position, m.position, t.name_norm";
 
+/// Sous ce nombre de fichiers, une co-occurrence part de la sélection plutôt que de chaque tag.
+const TAG_ANCHOR_LIMIT: i64 = 20_000;
+
 impl TagStore for SqliteStore {
     fn get_or_create_tag(&self, group: GroupId, name: &str, color: TagColor) -> StoreResult<Tag> {
         let (display, normalized) = normalize_tag_name(name)?;
@@ -149,6 +152,51 @@ impl TagStore for SqliteStore {
     }
 
     fn tags_for_filter(&self, filter: &FilterExpr) -> StoreResult<Vec<Tag>> {
+        // Sélection d'un seul tag : co-occurrence sans matérialiser tous les fichiers.
+        if let FilterExpr::Tag {
+            tag,
+            negated: false,
+        } = filter
+        {
+            let Ok((_, normalized)) = normalize_tag_name(tag) else {
+                return Ok(Vec::new());
+            };
+            return self.with_conn(|conn| {
+                // Petite sélection : partir de ses fichiers. Grosse sélection : un EXISTS par tag.
+                let selected: i64 = db(conn.query_row(
+                    "SELECT COUNT(*) FROM file_tag ft
+                     JOIN tag t ON t.id = ft.tag_id WHERE t.name_norm = ?1",
+                    [&normalized],
+                    |row| row.get(0),
+                ))?;
+                let sql = if selected <= TAG_ANCHOR_LIMIT {
+                    format!(
+                        "SELECT DISTINCT {TAG_COLUMNS} FROM tag t
+                         JOIN (
+                           SELECT other.tag_id AS tag_id
+                           FROM tag selected
+                           JOIN file_tag sel ON sel.tag_id = selected.id
+                           JOIN file_tag other ON other.file_id = sel.file_id
+                           WHERE selected.name_norm = ?1
+                         ) co ON co.tag_id = t.id
+                         ORDER BY t.name_norm"
+                    )
+                } else {
+                    format!(
+                        "SELECT {TAG_COLUMNS} FROM tag t
+                         WHERE EXISTS (
+                           SELECT 1 FROM file_tag ft
+                           JOIN file_tag other ON other.file_id = ft.file_id
+                           JOIN tag selected ON selected.id = other.tag_id
+                           WHERE ft.tag_id = t.id AND selected.name_norm = ?1
+                         )
+                         ORDER BY t.name_norm"
+                    )
+                };
+                let mut statement = db(conn.prepare(&sql))?;
+                collect_rows(&mut statement, [normalized], |row| tag_from_row(row, 0))
+            });
+        }
         let (subquery, values) = query_sql::filter_subquery(filter)?;
         let sql = format!(
             "SELECT DISTINCT {TAG_COLUMNS} FROM tag t
@@ -167,11 +215,12 @@ impl TagStore for SqliteStore {
     fn tag_counts(&self) -> StoreResult<Vec<TagCount>> {
         self.with_conn(|conn| {
             let sql = format!(
-                "SELECT {TAG_COLUMNS}, COUNT(DISTINCT ft.file_id)
+                "SELECT {TAG_COLUMNS}, COALESCE(counts.n, 0)
                  FROM tag t
-                 LEFT JOIN file_tag ft ON ft.tag_id = t.id
+                 LEFT JOIN (SELECT tag_id, COUNT(*) AS n FROM file_tag GROUP BY tag_id) counts
+                   ON counts.tag_id = t.id
                  {GROUP_JOIN}
-                 GROUP BY t.id {GROUP_ORDER}"
+                 {GROUP_ORDER}"
             );
             let mut statement = db(conn.prepare(&sql))?;
             collect_rows(&mut statement, [], |row| {

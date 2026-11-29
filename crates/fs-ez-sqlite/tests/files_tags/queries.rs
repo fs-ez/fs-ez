@@ -226,3 +226,51 @@ fn text_search_is_case_insensitive_and_escapes_wildcards() {
     assert_eq!(search("\\"), vec!["back\\slash.txt"]);
     assert_eq!(search("ab"), vec!["ab.txt"]);
 }
+
+#[test]
+fn single_tag_listing_drives_from_membership() {
+    let store = store();
+    let at = datetime!(2026-01-01 00:00 UTC);
+    let first = insert(&store, "/x/b", None, 10, at);
+    let second = insert(&store, "/x/a", None, 20, at);
+    insert(&store, "/x/c", None, 30, at);
+    let alpha = tag(&store, "alpha");
+    store
+        .apply_tag(first, alpha, true, at)
+        .expect("alpha premier");
+    store
+        .apply_tag(second, alpha, true, at)
+        .expect("alpha second");
+    let filter = || FilterExpr::all_tags(&["alpha".to_string()]).expect("filtre alpha");
+
+    let by_id = list_query(Some(filter()), sort(SortField::Id, SortDir::Asc), 0, 10);
+    let page = store.list_files(&by_id).expect("page par identifiant");
+    let ids: Vec<i64> = page.items.iter().map(|item| item.file.id.0).collect();
+    assert_eq!(ids, vec![first.0, second.0]);
+    assert_eq!(store.count_files_query(&by_id).expect("compte"), 2);
+
+    let by_name = list_query(Some(filter()), sort(SortField::Name, SortDir::Asc), 0, 10);
+    let page = store.list_files(&by_name).expect("page par nom");
+    let ids: Vec<i64> = page.items.iter().map(|item| item.file.id.0).collect();
+    assert_eq!(ids, vec![second.0, first.0]);
+
+    let window = list_query(Some(filter()), sort(SortField::Id, SortDir::Asc), 1, 1);
+    let page = store.list_files(&window).expect("fenetre");
+    let ids: Vec<i64> = page.items.iter().map(|item| item.file.id.0).collect();
+    assert_eq!(ids, vec![second.0]);
+
+    let missing = list_query(
+        Some(FilterExpr::all_tags(&["absente".to_string()]).expect("filtre absent")),
+        sort(SortField::Id, SortDir::Asc),
+        0,
+        10,
+    );
+    assert!(
+        store
+            .list_files(&missing)
+            .expect("page vide")
+            .items
+            .is_empty()
+    );
+    assert_eq!(store.count_files_query(&missing).expect("compte vide"), 0);
+}

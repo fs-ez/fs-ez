@@ -1,16 +1,15 @@
 //! Listing et comptages de `FileStore`.
 
-use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
-use fs_ez_store::{FileListQuery, Page, StoreError, StoreResult};
-use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, params_from_iter};
-
 use super::tags::tags_for_files;
 use super::util::{count, cutoff, escape_like};
 use crate::convert::{FILE_COLUMNS, file_from_row};
 use crate::query_sql;
 use crate::store::SqliteStore;
 use crate::store::{collect_rows, db};
+use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
+use fs_ez_store::{FileListQuery, Page, StoreError, StoreResult};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, params_from_iter};
 
 /// Prédicat partagé `untagged`, `f` = alias de `file`.
 const UNTAGGED_SQL: &str = "NOT EXISTS (SELECT 1 FROM file_tag ft WHERE ft.file_id = f.id)";
@@ -60,6 +59,33 @@ pub(super) fn count_matching(store: &SqliteStore, filter: &FilterExpr) -> StoreR
     let (subquery, values) = query_sql::filter_subquery(filter)?;
     let sql = format!("SELECT COUNT(*) FROM file f WHERE f.id IN ({subquery})");
     store.with_conn(|conn| count(conn, &sql, params_from_iter(values.iter())))
+}
+
+/// Même prédicat que `count_matching`, arrêt au premier fichier trouvé.
+pub(super) fn exists_matching(store: &SqliteStore, filter: &FilterExpr) -> StoreResult<bool> {
+    // Tag unique positif : l'index `file_tag(tag_id, file_id)` répond sans scanner `file`.
+    if let FilterExpr::Tag {
+        tag,
+        negated: false,
+    } = filter
+        && let Ok((_, normalized)) = fs_ez_core::normalize_tag_name(tag)
+    {
+        let sql = "SELECT EXISTS(
+            SELECT 1 FROM file_tag ft
+            WHERE ft.tag_id = (SELECT id FROM tag WHERE name_norm = ?1)
+        )";
+        return store.with_conn(|conn| {
+            let found: i64 = db(conn.query_row(sql, [normalized], |row| row.get(0)))?;
+            Ok(found != 0)
+        });
+    }
+    let (predicate, values) = query_sql::filter_predicate(filter)?;
+    let sql = format!("SELECT EXISTS(SELECT 1 FROM file f WHERE {predicate})");
+    store.with_conn(|conn| {
+        let found: i64 =
+            db(conn.query_row(&sql, params_from_iter(values.iter()), |row| row.get(0)))?;
+        Ok(found != 0)
+    })
 }
 
 /// Même prédicats que `list_files`, sans offset ni limite.
@@ -117,6 +143,8 @@ pub(super) fn file_matches_filter(
 fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page<FileWithTags>> {
     let conditions = conditions(query)?;
     let from = from_clause(&conditions);
+    // L'index `file_tag` rend l'ordre par `file_id` gratuit, la table `file` ne le prouve pas.
+    let tag_drive = conditions.tag_drive.is_some();
     let mut values = conditions.values;
     let limit =
         i64::try_from(query.limit + 1).map_err(|_| StoreError::Invalid("limit".to_string()))?;
@@ -127,7 +155,7 @@ fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page
     let where_sql = &conditions.where_sql;
     let sql = format!(
         "SELECT {FILE_COLUMNS} FROM {from} {where_sql} ORDER BY {} LIMIT ? OFFSET ?",
-        order_by(query)
+        order_by(query, tag_drive)
     );
     let mut statement = db(conn.prepare(&sql))?;
     let mut files = collect_rows(
@@ -157,12 +185,15 @@ struct Conditions {
     where_sql: String,
     values: Vec<SqlValue>,
     membership: bool,
+    /// Tag unique positif, conduit le parcours par `file_tag` au lieu de scanner `file`.
+    tag_drive: Option<String>,
 }
 
 fn conditions(query: &FileListQuery) -> StoreResult<Conditions> {
     let mut predicates: Vec<String> = Vec::new();
     let mut values: Vec<SqlValue> = Vec::new();
     let mut membership = false;
+    let mut tag_drive = None;
     if query.untagged {
         predicates.push(UNTAGGED_SQL.to_string());
     }
@@ -181,9 +212,23 @@ fn conditions(query: &FileListQuery) -> StoreResult<Conditions> {
         values.push(SqlValue::Integer(scope.id().map_or(0, |folder| folder.0)));
     }
     if let Some(filter) = &query.filter {
-        let (predicate, filter_values) = query_sql::filter_predicate(filter)?;
-        predicates.push(predicate);
-        values.extend(filter_values);
+        // Un seul tag positif : l'index `file_tag(tag_id, file_id)` borne le parcours aux membres.
+        if let FilterExpr::Tag {
+            tag,
+            negated: false,
+        } = filter
+            && let Ok((_, normalized)) = fs_ez_core::normalize_tag_name(tag)
+        {
+            tag_drive = Some(normalized);
+        } else {
+            let (predicate, filter_values) = query_sql::filter_predicate(filter)?;
+            predicates.push(predicate);
+            values.extend(filter_values);
+        }
+    }
+    if let Some(normalized) = &tag_drive {
+        predicates.push("drive.tag_id = (SELECT id FROM tag WHERE name_norm = ?)".to_string());
+        values.push(SqlValue::Text(normalized.clone()));
     }
     if let Some(text) = &query.text
         && !text.is_empty()
@@ -201,20 +246,24 @@ fn conditions(query: &FileListQuery) -> StoreResult<Conditions> {
         where_sql,
         values,
         membership,
+        tag_drive,
     })
 }
 
 /// Un membership unique par fichier garantit le join sans doublon.
-fn from_clause(conditions: &Conditions) -> &'static str {
+fn from_clause(conditions: &Conditions) -> String {
+    let mut from = String::from("file f");
     if conditions.membership {
-        "file f JOIN virtual_folder_file vf ON vf.file_id = f.id"
-    } else {
-        "file f"
+        from.push_str(" JOIN virtual_folder_file vf ON vf.file_id = f.id");
     }
+    if conditions.tag_drive.is_some() {
+        from.push_str(" JOIN file_tag drive ON drive.file_id = f.id");
+    }
+    from
 }
 
 /// Les modes récents imposent leur ordre : date de tag ou date de fichier, plus récent d'abord.
-fn order_by(query: &FileListQuery) -> String {
+fn order_by(query: &FileListQuery, tag_drive: bool) -> String {
     if query.tagged_since_days.is_some() {
         return "COALESCE((SELECT MAX(ft.created_at) FROM file_tag ft WHERE ft.file_id = f.id), '') DESC, f.id DESC".to_string();
     }
@@ -228,6 +277,8 @@ fn order_by(query: &FileListQuery) -> String {
         "DESC"
     };
     match sort.field {
+        // `drive.file_id` suit l'index `file_tag(tag_id, file_id)`, aucun tri temporaire.
+        SortField::Id if tag_drive => format!("drive.file_id {direction}"),
         SortField::Id => format!("f.id {direction}"),
         SortField::Name => format!("f.name COLLATE BINARY {direction}, f.id {direction}"),
         SortField::Size => format!("f.size {direction}, f.id {direction}"),

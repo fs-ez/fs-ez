@@ -307,3 +307,33 @@ fn put_staging_path_uses_dav_label_and_part_suffix() {
     assert!(name.starts_with("dav-42-"), "{name}");
     assert!(name.ends_with(".part"), "{name}");
 }
+
+#[test]
+fn homonym_outside_the_selection_is_unknown_without_collection_scan() {
+    let temp = TempDir::new().expect("tempdir");
+    let first = temp.path().join("a");
+    let second = temp.path().join("b");
+    std::fs::create_dir_all(&first).expect("a");
+    std::fs::create_dir_all(&second).expect("b");
+    let outside = first.join("unique.txt");
+    let member = second.join("other.txt");
+    std::fs::write(&outside, b"outside").expect("hors selection");
+    std::fs::write(&member, b"member").expect("membre");
+
+    let store = Arc::new(SqliteStore::from_connection(
+        db::open_in_memory().expect("base"),
+    ));
+    let app = App::new(
+        store as Arc<dyn Store>,
+        Arc::new(SystemFs),
+        Arc::new(Blake3Fingerprinter::default()),
+        Root::discover(Some(temp.path())).expect("racine"),
+    );
+    app.tag_path(&outside, &["Autre".to_string()], false)
+        .expect("hors selection");
+    app.tag_path(&member, &["Txt Test".to_string()], false)
+        .expect("membre");
+
+    let node = resolve_with(&app, &components("unique.txt"), None).expect("inconnu");
+    assert!(matches!(node, Node::Unknown { .. }));
+}

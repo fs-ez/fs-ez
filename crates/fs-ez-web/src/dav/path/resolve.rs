@@ -12,9 +12,7 @@ use super::model::{
     Collection, CollectionKind, EMPTY_DIR, FILES_DIR, INBOX_DIR, Node, SmartView, TAGS_DIR,
     VIEWS_DIR, VIRTUAL_FOLDERS_DIR,
 };
-use super::page::PageQuery;
 
-const ALIAS_SCAN_PAGE: usize = 500;
 /// Profondeur maximale d'une arborescence d'import ou d'une sélection de tags, garde-fou contre les URL démesurées.
 const MAX_TAG_COMPONENTS: usize = 64;
 
@@ -119,7 +117,7 @@ fn resolve_inner(
     let Some(name) = components.get(split) else {
         return Ok(Node::Collection(collection));
     };
-    named_node(app, collection, name, !structure_is_file(components))
+    named_node(app, collection, name)
 }
 
 /// Sélection `tags/{tag}/{tag}...`, `All Files` terminal ou suivi d'un alias.
@@ -150,7 +148,7 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
                 return Ok(Node::Collection(collection));
             };
             if index + 2 == components.len() {
-                return named_node(app, collection, file_name, false);
+                return named_node(app, collection, file_name);
             }
             // Sous-dossier d'import : tous les fichiers sont aplatis avec les tags de la sélection.
             return Ok(tag_files_upload(tags, components));
@@ -158,12 +156,7 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
         // Sélection complète : plus aucun tag à proposer, le dernier segment est un fichier.
         if index == last && !empty_scope && !tags.is_empty() && cache.complete(app, &tags)? {
             ensure_selection(app, &tags, cache, false)?;
-            return named_node(
-                app,
-                tag_files_collection(components, index, tags),
-                name,
-                false,
-            );
+            return named_node(app, tag_files_collection(components, index, tags), name);
         }
         let tag = match find_tag(app, name, empty_scope, cache) {
             Ok(tag) => tag,
@@ -171,12 +164,7 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
                 ensure_selection(app, &tags, cache, empty_scope)?;
                 // Dernier segment inconnu : nouveau fichier à importer avec les tags du chemin.
                 if index == last {
-                    return named_node(
-                        app,
-                        tag_files_collection(components, index, tags),
-                        name,
-                        false,
-                    );
+                    return named_node(app, tag_files_collection(components, index, tags), name);
                 }
                 // Segment inconnu avant la fin : sous-dossier d'import sous les tags déjà résolus.
                 return Ok(tag_files_upload(tags, components));
@@ -228,7 +216,7 @@ fn resolve_virtual_folders(app: &App, components: &[String]) -> Result<Node, FsE
             }
             None if index == last => {
                 let collection = virtual_folder_collection(app, components, parent)?;
-                return named_node(app, collection, name, false);
+                return named_node(app, collection, name);
             }
             // Ancêtre absent : le PUT ou le MKCOL crée la chaîne avant d'écrire la cible.
             None => {
@@ -278,9 +266,9 @@ fn tag_files_upload(tags: Vec<Tag>, components: &[String]) -> Node {
     ))
 }
 
-/// Alias existant ou temporaire DAV potentiel, scan complet seulement si la structure ne l'impose pas.
-fn named_node(app: &App, collection: Collection, name: &str, scan: bool) -> Result<Node, FsError> {
-    if let Some(record) = alias(app, &collection, name, scan)? {
+/// Alias existant ou temporaire DAV potentiel, recherche bornée aux homonymes du nom.
+fn named_node(app: &App, collection: Collection, name: &str) -> Result<Node, FsError> {
+    if let Some(record) = alias(app, &collection, name)? {
         return Ok(Node::File { collection, record });
     }
     Ok(Node::Unknown {
@@ -348,41 +336,14 @@ pub fn resolve_collection(app: &App, components: &[String]) -> Result<Collection
     Ok(Collection::new(kind, components.to_vec()))
 }
 
-fn alias(
-    app: &App,
-    collection: &Collection,
-    name: &str,
-    scan: bool,
-) -> Result<Option<FileRecord>, FsError> {
-    let found = app.find_by_name(name).map_err(fs_error)?;
-    if let Some(record) = found {
+fn alias(app: &App, collection: &Collection, name: &str) -> Result<Option<FileRecord>, FsError> {
+    // Homonyme hors collection : seul un fichier portant ce nom peut être membre, aucun scan de collection.
+    for record in app.store.find_files_by_name(name).map_err(store_error)? {
         if virtual_file_name(&record) == name && member(app, collection, &record)? {
             return Ok(Some(record));
         }
-        // Homonyme hors collection : le membre réel peut porter le même nom, scan nécessaire.
-    } else if !scan {
-        return Ok(None);
     }
-    // Un homonyme hors collection peut masquer le membre réel, parcourir la collection par pages.
-    let Some(query) = PageQuery::from_collection(collection) else {
-        return Ok(None);
-    };
-    let mut offset = 0;
-    loop {
-        let page = query.page(app, offset, ALIAS_SCAN_PAGE).map_err(fs_error)?;
-        if let Some(record) = page
-            .items
-            .iter()
-            .map(|item| &item.file)
-            .find(|record| virtual_file_name(record) == name)
-        {
-            return Ok(Some(record.clone()));
-        }
-        match page.next_offset {
-            Some(next) => offset = next,
-            None => return Ok(None),
-        }
-    }
+    Ok(None)
 }
 
 fn member(app: &App, collection: &Collection, record: &FileRecord) -> Result<bool, FsError> {

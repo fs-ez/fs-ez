@@ -59,6 +59,8 @@ pub trait FileStore {
     fn find_file_by_path(&self, path: &Path) -> StoreResult<Option<FileRecord>>;
     /// Première ligne par identifiant pour un nom logique, le namespace DAV est plat.
     fn find_file_by_name(&self, name: &str) -> StoreResult<Option<FileRecord>>;
+    /// Tous les homonymes d'un nom logique, ordre stable par identifiant.
+    fn find_files_by_name(&self, name: &str) -> StoreResult<Vec<FileRecord>>;
     fn find_file_by_fingerprint(&self, fp: &Fingerprint) -> StoreResult<Option<FileRecord>>;
     /// Variante par lot, une requête groupée côté SQL, boucle par défaut.
     fn find_files_by_fingerprints(&self, fps: &[Fingerprint]) -> StoreResult<Vec<FileRecord>> {
@@ -155,6 +157,8 @@ pub trait FileStore {
     fn count_untagged(&self) -> StoreResult<u64>;
     fn count_tagged_since(&self, days: i64) -> StoreResult<u64>;
     fn count_matching(&self, filter: &FilterExpr) -> StoreResult<u64>;
+    /// Vrai si au moins un fichier satisfait le filtre, sans compter le reste.
+    fn exists_matching(&self, filter: &FilterExpr) -> StoreResult<bool>;
     /// Vrai si le fichier satisfait le filtre, sans charger la liste.
     fn file_matches_filter(&self, id: FileId, filter: &FilterExpr) -> StoreResult<bool>;
     /// `PRAGMA data_version` pour détecter les écritures externes (fiche 42).

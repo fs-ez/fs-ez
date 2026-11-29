@@ -3,7 +3,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fs_ez_core::{FileId, FilePatch, Fingerprint, Sort, SortDir, SortField, TagColor, TagId};
+use fs_ez_core::{
+    FileId, FilePatch, FilterExpr, Fingerprint, Sort, SortDir, SortField, TagColor, TagId,
+};
 use fs_ez_sqlite::SqliteStore;
 use fs_ez_store::{FileListQuery, FileStore, GroupStore, StoreError, TagStore};
 use time::macros::datetime;
