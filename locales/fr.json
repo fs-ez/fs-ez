@@ -80,6 +80,7 @@
     },
     "actions": "Actions sur les fichiers",
     "rename": "Renommer",
+    "go_to_folder": "Aller au dossier",
     "delete": "Supprimer",
     "rename_single": "Sélectionnez un fichier à renommer",
     "delete_error": "Échec de la suppression",

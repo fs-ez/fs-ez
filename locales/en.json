@@ -80,6 +80,7 @@
     },
     "actions": "File actions",
     "rename": "Rename",
+    "go_to_folder": "Go to folder",
     "delete": "Delete",
     "rename_single": "Select one file to rename",
     "delete_error": "Delete failed",

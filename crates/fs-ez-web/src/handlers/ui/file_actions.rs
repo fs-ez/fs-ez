@@ -1,8 +1,9 @@
-//! Actions de fichier du menu contextuel : renommage et suppression.
+//! Actions de fichier du menu contextuel : renommage, suppression et navigation.
 
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
+use fs_ez_app::AppError;
 use fs_ez_core::FileId;
 
 use crate::backend::{Backend, blocking};
@@ -93,4 +94,23 @@ pub async fn delete_files<B: Backend>(
         ));
     }
     page_changed(&headers, report.deleted > 0 || report.failed == 0, message)
+}
+
+/// Clic droit « Aller au dossier » : redirige vers le dossier virtuel du fichier, racine si aucun.
+pub async fn go_to_virtual_folder<B: Backend>(
+    State(state): State<AppState<B>>,
+    Path(id): Path<FileId>,
+) -> Response {
+    let folder = blocking(state.backend.app(), move |app| {
+        if app.store.get_file(id)?.is_none() {
+            return Err(AppError::NotFound(format!("file {}", id.0)));
+        }
+        Ok(app.store.folder_of_file(id)?)
+    })
+    .await;
+    match folder {
+        Ok(Some(folder)) => Redirect::to(&format!("/virtual-folders/{}", folder.0)).into_response(),
+        Ok(None) => Redirect::to("/virtual-folders").into_response(),
+        Err(error) => error.into_response(),
+    }
 }

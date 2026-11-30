@@ -70,6 +70,7 @@ expression: main
 
 
   <button class="dropdown__item" type="button" role="menuitem" data-file-action="rename" data-disabled-title="Select one file to rename">Rename</button>
+  <button class="dropdown__item" type="button" role="menuitem" data-file-action="go-folder">Go to folder</button>
 
 
 

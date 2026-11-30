@@ -242,3 +242,18 @@ fn virtual_folder_keyboard_navigation_covers_folders_and_up_row() {
     assert!(js.contains("navigateFolder(link)"));
     assert!(js.contains("each(qsa(\".table__row[data-folder-row]\")"));
 }
+
+#[test]
+fn go_to_folder_entry_is_bound_to_a_single_file_selection() {
+    let files_page = static_source("templates/partials/files_page.html");
+    assert!(files_page.contains("data-file-action=\"go-folder\""));
+    assert!(files_page.contains("files.labels.go_to_folder"));
+
+    let menu = static_source("static/js/app/file-menu.js");
+    assert!(menu.contains("[data-file-action='go-folder']"));
+    assert!(menu.contains("action === \"go-folder\""));
+    assert!(menu.contains("isFile && context.ids.length === 1"));
+    assert!(
+        menu.contains("\"/files/\" + encodeURIComponent(context.ids[0]) + \"/virtual-folder\"")
+    );
+}

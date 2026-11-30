@@ -196,3 +196,57 @@ async fn cross_site_delete_is_forbidden() {
     assert!(fixture.root().join("garde.txt").exists());
     assert!(fixture.app.store.get_file(id).expect("lecture").is_some());
 }
+
+#[tokio::test]
+async fn go_to_folder_redirects_to_the_containing_virtual_folder() {
+    let fixture = fixture().await;
+    let id = add_file(&fixture, "rangé.txt");
+    let folder = fixture
+        .app
+        .create_virtual_folder(None, "Photos")
+        .expect("dossier");
+    fixture
+        .app
+        .move_files_to_virtual_folder(&[id], Some(folder.id))
+        .expect("déplacement");
+
+    let response = send(
+        &fixture.router(),
+        with_cookie(get(&format!("/files/{id}/virtual-folder")), &fixture.cookie),
+    )
+    .await;
+
+    assert_status(&response, StatusCode::SEE_OTHER);
+    assert_eq!(
+        location(&response),
+        format!("/virtual-folders/{}", folder.id.0)
+    );
+}
+
+#[tokio::test]
+async fn go_to_folder_redirects_a_root_file_to_the_virtual_root() {
+    let fixture = fixture().await;
+    let id = add_file(&fixture, "racine.txt");
+
+    let response = send(
+        &fixture.router(),
+        with_cookie(get(&format!("/files/{id}/virtual-folder")), &fixture.cookie),
+    )
+    .await;
+
+    assert_status(&response, StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), "/virtual-folders");
+}
+
+#[tokio::test]
+async fn go_to_folder_returns_not_found_for_an_unknown_file() {
+    let fixture = fixture().await;
+
+    let response = send(
+        &fixture.router(),
+        with_cookie(get("/files/999999/virtual-folder"), &fixture.cookie),
+    )
+    .await;
+
+    assert_status(&response, StatusCode::NOT_FOUND);
+}

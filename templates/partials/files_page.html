@@ -9,6 +9,7 @@
 {% when None %}
 {% endmatch %}
   <button class="dropdown__item" type="button" role="menuitem" data-file-action="rename" data-disabled-title="{{ files.labels.rename_single }}">{{ files.labels.rename }}</button>
+  <button class="dropdown__item" type="button" role="menuitem" data-file-action="go-folder">{{ files.labels.go_to_folder }}</button>
 {% match files.virtual_folders %}
 {% when Some with (folders) %}
   <button class="dropdown__item" type="button" role="menuitem" data-folder-action="rename" hidden>{{ folders.labels.rename }}</button>

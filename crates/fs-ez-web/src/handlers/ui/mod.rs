@@ -21,7 +21,7 @@ pub mod views;
 pub mod virtual_folders;
 
 pub use backup::{run_backup, update_backup};
-pub use file_actions::{delete_files, rename_file};
+pub use file_actions::{delete_files, go_to_virtual_folder, rename_file};
 pub use files::{files_partial, files_rows, index, view};
 pub use groups::{create_group, delete_group, rename_group, reorder_groups, set_group_color};
 pub use preferences::{rescan_inbox, toggle_sidebar, update_preferences};

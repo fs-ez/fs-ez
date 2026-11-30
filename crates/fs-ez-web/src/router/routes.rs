@@ -107,6 +107,10 @@ pub fn routes<B: Backend>(state: AppState<B>) -> Router<AppState<B>> {
         )
         .route("/partials/views/place", post(handlers::ui::place_view))
         .route("/partials/files", get(handlers::ui::files_partial))
+        .route(
+            "/files/{id}/virtual-folder",
+            get(handlers::ui::go_to_virtual_folder),
+        )
         .route("/partials/files_page", get(handlers::ui::files_partial))
         .route("/partials/files/rows", get(handlers::ui::files_rows))
         .route("/partials/files/tags", post(handlers::ui::mutate_bulk))

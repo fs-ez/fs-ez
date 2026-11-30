@@ -1008,6 +1008,7 @@
         ["[data-folder-action='rename']", !isFolder, true],
         ["[data-folder-action='delete']", !isFolder, true],
         ["[data-file-action='rename']", !isFile, true],
+        ["[data-file-action='go-folder']", !(isFile && context.ids.length === 1), true],
         ["[data-file-action='delete']", !isFile, true],
         ["[data-file-action='move']", !canMove, true],
         ["[data-file-action='move-here']", true, false],
@@ -1300,6 +1301,11 @@
       closeFileMenu();
       if (action === "rename") {
         startFileRename(context);
+      } else if (action === "go-folder") {
+        if (context.ids.length === 1) {
+          window.location.href =
+            "/files/" + encodeURIComponent(context.ids[0]) + "/virtual-folder";
+        }
       } else if (action === "delete") {
         deleteFiles(context.ids);
       }
