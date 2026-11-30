@@ -53,6 +53,29 @@ impl App {
         ))
     }
 
+    /// Page complète en une seule lecture : ancêtres, fenêtre d'enfants et total.
+    pub fn virtual_folder_page(
+        &self,
+        folder: Option<VirtualFolderId>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<VirtualFolderPage, AppError> {
+        let tree = self.folder_tree()?;
+        let current = match folder {
+            Some(id) => Some(tree.folder(id)?),
+            None => None,
+        };
+        let ancestors = tree.ancestors(folder)?;
+        let siblings = tree.children_of(folder);
+        let total = siblings.len();
+        Ok(VirtualFolderPage {
+            ancestors,
+            current,
+            children: siblings.iter().skip(offset).take(limit).cloned().collect(),
+            total,
+        })
+    }
+
     /// Arborescence complète en une seule lecture, index parents et enfants.
     fn folder_tree(&self) -> Result<VirtualFolderTree, AppError> {
         Ok(VirtualFolderTree::new(self.list_virtual_folders()?))
@@ -240,6 +263,14 @@ impl App {
     }
 }
 
+/// Dossier courant, chaîne d'ancêtres racine → parent et fenêtre d'enfants.
+pub struct VirtualFolderPage {
+    pub ancestors: Vec<VirtualFolder>,
+    pub current: Option<VirtualFolder>,
+    pub children: Vec<VirtualFolder>,
+    pub total: usize,
+}
+
 /// Ordre d'affichage des frères, partagé par l'arbre complet et la requête directe.
 fn sort_siblings(siblings: &mut [VirtualFolder]) {
     siblings.sort_by_key(|folder| (folder.name.to_lowercase(), folder.id));
@@ -247,26 +278,61 @@ fn sort_siblings(siblings: &mut [VirtualFolder]) {
 
 /// Arborescence en mémoire : parents pour valider, enfants triés pour naviguer.
 struct VirtualFolderTree {
+    folders: HashMap<VirtualFolderId, VirtualFolder>,
     parents: HashMap<VirtualFolderId, Option<VirtualFolderId>>,
     children: HashMap<Option<VirtualFolderId>, Vec<VirtualFolder>>,
 }
 
 impl VirtualFolderTree {
     fn new(folders: Vec<VirtualFolder>) -> Self {
+        let mut by_id = HashMap::with_capacity(folders.len());
         let mut parents = HashMap::with_capacity(folders.len());
         let mut children: HashMap<Option<VirtualFolderId>, Vec<VirtualFolder>> = HashMap::new();
         for folder in folders {
+            by_id.insert(folder.id, folder.clone());
             parents.insert(folder.id, folder.parent);
             children.entry(folder.parent).or_default().push(folder);
         }
         for siblings in children.values_mut() {
             sort_siblings(siblings);
         }
-        Self { parents, children }
+        Self {
+            folders: by_id,
+            parents,
+            children,
+        }
     }
 
     fn contains(&self, id: VirtualFolderId) -> bool {
         self.parents.contains_key(&id)
+    }
+
+    fn folder(&self, id: VirtualFolderId) -> Result<VirtualFolder, AppError> {
+        self.folders
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound(format!("virtual folder {}", id.0)))
+    }
+
+    fn children_of(&self, parent: Option<VirtualFolderId>) -> &[VirtualFolder] {
+        self.children.get(&parent).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Remonte les parents avec garde-fou de cycle, puis remet la racine en tête.
+    fn ancestors(&self, folder: Option<VirtualFolderId>) -> Result<Vec<VirtualFolder>, AppError> {
+        let mut chain = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cursor = folder.and_then(|id| self.parents.get(&id).copied().flatten());
+        while let Some(id) = cursor {
+            if !seen.insert(id) {
+                return Err(AppError::Invalid("virtual folder cycle".to_string()));
+            }
+            let node = self.folder(id)?;
+            cursor = node.parent;
+            chain.push(node);
+        }
+        chain.reverse();
+        Ok(chain)
     }
 
     fn children_ids(&self, parent: VirtualFolderId) -> impl Iterator<Item = VirtualFolderId> + '_ {

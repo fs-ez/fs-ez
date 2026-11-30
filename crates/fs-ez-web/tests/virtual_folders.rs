@@ -89,6 +89,72 @@ async fn virtual_folder_pages_list_folders_and_files() {
 }
 
 #[tokio::test]
+async fn folder_path_lists_clickable_ancestors_and_the_current_folder() {
+    let (fixture, photos_id, _) = folder_fixture().await;
+    let photos = fs_ez_core::VirtualFolderId(photos_id);
+    let child = create(&fixture, Some(photos), "Enfant");
+    let grandchild = create(&fixture, Some(child.id), "Petit");
+    let router = fixture.router();
+
+    let (status, body) = page(
+        &router,
+        &fixture.cookie,
+        &format!("/virtual-folders/{}", grandchild.id.0),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("class=\"vf-mix vf-mix--refined\" aria-label="),
+        "{body}"
+    );
+    assert!(
+        body.contains("<main class=\"work work--virtual-folders\""),
+        "{body}"
+    );
+    let path_start = body
+        .find("class=\"vf-mix vf-mix--refined\"")
+        .expect("chemin");
+    let path_end = path_start + body[path_start..].find("</nav>").expect("fin du chemin");
+    let path = &body[path_start..path_end];
+    let home = path.find("href=\"/virtual-folders\"").expect("accueil");
+    let photos_link = path
+        .find(&format!("href=\"/virtual-folders/{photos_id}\""))
+        .expect("Photos");
+    let child_link = path
+        .find(&format!("href=\"/virtual-folders/{}\"", child.id.0))
+        .expect("Enfant");
+    let current = path
+        .find("class=\"vf-mix__current\" aria-current=\"page\">Petit</span>")
+        .expect("courant");
+    assert!(home < photos_link, "ordre du chemin");
+    assert!(photos_link < child_link, "ordre du chemin");
+    assert!(child_link < current, "courant en dernier");
+    assert!(
+        body.contains("data-folder-nav hx-get=\"/virtual-folders\" hx-target=\"#files-page\""),
+        "{body}"
+    );
+    assert!(body.contains("hx-select=\"#files-page\""), "{body}");
+    assert!(!body.contains("vf-trail__meta"), "aucun compteur : {body}");
+    assert!(!body.contains("class=\"breadcrumb\""), "{body}");
+
+    let (_, root_body) = page(&router, &fixture.cookie, "/virtual-folders").await;
+    assert!(
+        root_body.contains("class=\"vf-mix vf-mix--refined\""),
+        "{root_body}"
+    );
+    assert!(
+        !root_body.contains("vf-mix__current"),
+        "racine sans courant"
+    );
+
+    let (_, files_body) = page(&router, &fixture.cookie, "/").await;
+    assert!(
+        !files_body.contains("vf-mix"),
+        "chemin hors dossiers virtuels"
+    );
+}
+
+#[tokio::test]
 async fn create_move_and_delete_folder_from_the_web() {
     let (fixture, _, _) = folder_fixture().await;
     let router = fixture.router();

@@ -5,6 +5,104 @@
     padding: 1.5rem;
   }
 
+  /* Chemin des dossiers virtuels au ras de la liste : même encre que la démo compacte. */
+  .work--virtual-folders {
+    padding-top: .7rem;
+  }
+
+  /* Chemin dossiers virtuels : sans, chevrons, grandes cibles, aucun fond ni trait. */
+  .vf-mix {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .1rem;
+    min-width: 0;
+    font-family: var(--font-sans);
+    font-size: .875rem;
+    font-weight: 500;
+  }
+
+  .vf-mix__home {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    color: var(--muted);
+  }
+
+  .vf-mix__home svg {
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .vf-mix__link,
+  .vf-mix__current {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2rem;
+    padding: 0 .55rem;
+    white-space: nowrap;
+  }
+
+  .vf-mix__link {
+    color: var(--muted);
+  }
+
+  .vf-mix__current {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .vf-mix__sep {
+    flex: none;
+    padding: 0 .05rem;
+    color: var(--faint);
+    font-size: .875rem;
+  }
+
+  .vf-mix--refined,
+  .vf-mix--refined .vf-mix__home,
+  .vf-mix--refined .vf-mix__link,
+  .vf-mix--refined .vf-mix__current,
+  .vf-mix--refined .vf-mix__sep {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .vf-mix--refined .vf-mix__link {
+    cursor: pointer;
+  }
+
+  .vf-mix--refined .vf-mix__current {
+    cursor: default;
+  }
+
+  .vf-mix--refined .vf-mix__home:hover,
+  .vf-mix--refined .vf-mix__link:hover {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  @media (max-width: 48rem) {
+    .vf-mix__link,
+    .vf-mix__current {
+      min-height: 2.75rem;
+      padding: 0 .7rem;
+    }
+
+    .vf-mix__home {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+  }
+
   .work__toolbar {
     flex-wrap: wrap;
     gap: .75rem;

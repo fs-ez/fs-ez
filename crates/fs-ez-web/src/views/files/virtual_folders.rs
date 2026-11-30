@@ -14,6 +14,8 @@ pub struct VirtualFoldersLabels {
     pub move_here: String,
     pub move_cancel: String,
     pub parent: String,
+    pub root: String,
+    pub path: String,
 }
 
 impl VirtualFoldersLabels {
@@ -30,6 +32,8 @@ impl VirtualFoldersLabels {
             move_here: t("virtual_folders.move_here"),
             move_cancel: t("virtual_folders.move_cancel"),
             parent: t("virtual_folders.parent"),
+            root: t("virtual_folders.root"),
+            path: t("virtual_folders.path"),
         }
     }
 }
@@ -47,8 +51,16 @@ pub struct VirtualFolderParent {
     pub url: String,
 }
 
+/// Segment du chemin, URL vide pour le dossier courant non cliquable.
+pub struct VirtualFolderCrumb {
+    pub name: String,
+    pub url: String,
+}
+
 pub struct VirtualFoldersData {
     pub labels: VirtualFoldersLabels,
+    /// Chaîne racine → dossier courant, le dernier segment est la page affichée.
+    pub breadcrumbs: Vec<VirtualFolderCrumb>,
     /// Présent hors racine uniquement, absent à la racine.
     pub parent: Option<VirtualFolderParent>,
     /// Fenêtre initiale bornée par `FOLDER_PAGE_SIZE`.

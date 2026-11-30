@@ -1,0 +1,11 @@
+<nav class="vf-mix vf-mix--refined" aria-label="{{ folders.labels.path }}">
+  <a class="vf-mix__home" href="/virtual-folders" data-folder-nav hx-get="/virtual-folders" hx-target="#files-page" hx-swap="outerHTML" hx-select="#files-page" hx-push-url="true" title="{{ folders.labels.root }}" aria-label="{{ folders.labels.root }}"{% if folders.breadcrumbs.is_empty() %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 10.5 12 4l8 6.5"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/></svg></a>
+  {%- for crumb in folders.breadcrumbs %}
+  <span class="vf-mix__sep" aria-hidden="true">›</span>
+  {%- if crumb.url.is_empty() %}
+  <span class="vf-mix__current" aria-current="page">{{ crumb.name }}</span>
+  {%- else %}
+  <a class="vf-mix__link" href="{{ crumb.url }}" data-folder-nav hx-get="{{ crumb.url }}" hx-target="#files-page" hx-swap="outerHTML" hx-select="#files-page" hx-push-url="true">{{ crumb.name }}</a>
+  {%- endif %}
+  {%- endfor %}
+</nav>

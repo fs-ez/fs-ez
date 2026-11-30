@@ -12,7 +12,8 @@ pub use data::{build_files_data, build_rows_data};
 pub use format::{format_mtime, format_size};
 pub use labels::FilesLabels;
 pub use virtual_folders::{
-    FolderRowsData, VirtualFolderParent, VirtualFolderRow, VirtualFoldersData, VirtualFoldersLabels,
+    FolderRowsData, VirtualFolderCrumb, VirtualFolderParent, VirtualFolderRow, VirtualFoldersData,
+    VirtualFoldersLabels,
 };
 
 pub struct SortHeader {

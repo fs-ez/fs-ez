@@ -245,6 +245,8 @@
     "move": "Déplacer",
     "move_here": "Déplacer ici",
     "move_cancel": "Annuler le déplacement",
-    "parent": "Dossier parent"
+    "parent": "Dossier parent",
+    "root": "Accueil",
+    "path": "Chemin"
   }
 }

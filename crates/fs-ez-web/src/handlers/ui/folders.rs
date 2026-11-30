@@ -1,18 +1,20 @@
 //! Données de l'explorateur virtuel : dossier courant et sous-dossiers de la liste.
 
+use fs_ez_app::virtual_folders::VirtualFolderPage;
 use fs_ez_core::{VirtualFolder, VirtualFolderId, VirtualFolderScope};
 
 use crate::backend::{Backend, blocking};
 use crate::error::WebError;
 use crate::state::AppState;
 use crate::views::files::{
-    FilesData, VirtualFolderParent, VirtualFolderRow, VirtualFoldersData, VirtualFoldersLabels,
+    FilesData, VirtualFolderCrumb, VirtualFolderParent, VirtualFolderRow, VirtualFoldersData,
+    VirtualFoldersLabels,
 };
 
 /// Fenêtre initiale et taille par défaut des fragments de dossiers.
 pub const FOLDER_PAGE_SIZE: usize = 100;
 
-/// Enrichit la liste de fichiers avec le dossier parent et les sous-dossiers.
+/// Enrichit la liste de fichiers avec le chemin, le dossier parent et les sous-dossiers.
 pub(crate) async fn decorate<B: Backend>(
     state: &AppState<B>,
     lang: &str,
@@ -23,19 +25,13 @@ pub(crate) async fn decorate<B: Backend>(
         return Ok(());
     };
     let folder = folder.id();
-    let (current, children, total) = blocking(state.backend.app(), move |app| {
-        let current = match folder {
-            Some(id) => Some(app.get_virtual_folder(id)?),
-            None => None,
-        };
-        let (children, total) = app.virtual_folder_children_page(folder, 0, FOLDER_PAGE_SIZE)?;
-        Ok((current, children, total))
+    // Une seule lecture de l'arbre pour le chemin et la fenêtre d'enfants.
+    let page = blocking(state.backend.app(), move |app| {
+        app.virtual_folder_page(folder, 0, FOLDER_PAGE_SIZE)
     })
     .await?;
     let labels = VirtualFoldersLabels::load(&state.locales, lang);
-    files.virtual_folders = Some(build_virtual_folders(
-        labels, folder, current, children, total,
-    ));
+    files.virtual_folders = Some(build_virtual_folders(labels, folder, page));
     Ok(())
 }
 
@@ -70,22 +66,40 @@ pub(crate) fn folder_row(child: VirtualFolder) -> VirtualFolderRow {
 fn build_virtual_folders(
     labels: VirtualFoldersLabels,
     folder: Option<VirtualFolderId>,
-    current: Option<VirtualFolder>,
-    children: Vec<VirtualFolder>,
-    total: usize,
+    page: VirtualFolderPage,
 ) -> VirtualFoldersData {
-    let parent = current.map(|current| VirtualFolderParent {
+    let VirtualFolderPage {
+        ancestors,
+        current,
+        children,
+        total,
+    } = page;
+    let parent = current.as_ref().map(|current| VirtualFolderParent {
         id: current
             .parent
             .map(|parent| parent.0.to_string())
             .unwrap_or_default(),
         url: parent_url(current.parent),
     });
+    let mut breadcrumbs: Vec<VirtualFolderCrumb> = ancestors
+        .into_iter()
+        .map(|ancestor| VirtualFolderCrumb {
+            url: folder_url(ancestor.id),
+            name: ancestor.name,
+        })
+        .collect();
+    if let Some(current) = current {
+        breadcrumbs.push(VirtualFolderCrumb {
+            name: current.name,
+            url: String::new(),
+        });
+    }
     let current_id = folder
         .map(|folder| folder.0.to_string())
         .unwrap_or_default();
     VirtualFoldersData {
         labels,
+        breadcrumbs,
         parent,
         folders: children.into_iter().map(folder_row).collect(),
         total,

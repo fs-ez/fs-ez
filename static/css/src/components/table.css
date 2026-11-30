@@ -67,6 +67,9 @@
     gap: .35rem;
     width: fit-content;
     max-width: 100%;
+    /* Le nom d'un dossier n'est jamais du texte à sélectionner. */
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   .table__folder-icon {

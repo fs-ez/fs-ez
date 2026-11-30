@@ -372,6 +372,47 @@ fn virtual_folder_children_page_returns_a_window_and_the_total() {
 }
 
 #[test]
+fn virtual_folder_page_returns_ancestors_window_and_total_in_one_read() {
+    let harness = Harness::new();
+    let root = create(&harness, None, "Racine");
+    let middle = create(&harness, Some(root.id), "Milieu");
+    let leaf = create(&harness, Some(middle.id), "Feuille");
+    for name in ["A", "B", "C"] {
+        create(&harness, Some(leaf.id), name);
+    }
+
+    let page = harness
+        .app
+        .virtual_folder_page(Some(leaf.id), 1, 1)
+        .expect("page");
+    assert_eq!(
+        page.ancestors
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Racine", "Milieu"]
+    );
+    assert_eq!(page.current.expect("courant").id, leaf.id);
+    assert_eq!(page.total, 3);
+    assert_eq!(page.children.len(), 1);
+    assert_eq!(page.children[0].name, "B");
+
+    let root_page = harness
+        .app
+        .virtual_folder_page(None, 0, 10)
+        .expect("racine");
+    assert!(root_page.ancestors.is_empty());
+    assert!(root_page.current.is_none());
+    assert_eq!(root_page.total, 1);
+    assert_eq!(root_page.children[0].id, root.id);
+
+    let missing = harness
+        .app
+        .virtual_folder_page(Some(VirtualFolderId(i64::MAX)), 0, 10);
+    assert!(matches!(missing, Err(AppError::NotFound(_))));
+}
+
+#[test]
 fn imported_virtual_folder_names_drop_invisible_formats() {
     let harness = Harness::new();
     let path = vec!["admin\u{E0041}".to_string(), "projet\u{3164}".to_string()];

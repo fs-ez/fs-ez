@@ -5,7 +5,7 @@
   <header class="topbar">{% include "partials/chrome.html" %}</header>
   <div class="shell{% if base.collapsed %} shell--sidebar-hidden{% endif %}">
     {% include "partials/sidebar.html" %}
-    <main class="work" id="work">{% block content %}{% endblock %}</main>
+    <main class="work{% if base.active == "virtual-folders" %} work--virtual-folders{% endif %}" id="work">{% block content %}{% endblock %}</main>
   </div>
 </body>
 </html>

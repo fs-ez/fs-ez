@@ -245,6 +245,8 @@
     "move": "Move",
     "move_here": "Move here",
     "move_cancel": "Cancel move",
-    "parent": "Parent folder"
+    "parent": "Parent folder",
+    "root": "Home",
+    "path": "Path"
   }
 }

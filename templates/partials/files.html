@@ -2,6 +2,11 @@
 {%- endmacro -%}
 {% macro spacer(group, position) %}    <tbody class="files-spacer" data-{{ group }}-spacer="{{ position }}"><tr><td colspan="4"></td></tr></tbody>
 {%- endmacro -%}
+{%- match files.virtual_folders %}
+{%- when Some with (folders) %}
+{%- include "partials/folder_path.html" %}
+{%- when None %}
+{%- endmatch -%}
 <div class="table-wrap files-surface">
   <table class="table" data-col-resizable data-col-key="files" data-files-table>
     <thead>
