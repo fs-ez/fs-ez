@@ -24,6 +24,11 @@ impl BatchPolicy {
     pub const MIN_WIDTH: usize = 4;
     /// Préfixe réservé aux racines de collections plafonnées.
     pub const PREFIX: &'static str = "batch ";
+
+    /// Nombre de lots si la collection dépasse le seuil, `None` sinon.
+    pub fn batches(total: u64) -> Option<usize> {
+        (total > Self::THRESHOLD as u64).then(|| (total as usize).div_ceil(Self::THRESHOLD))
+    }
 }
 
 /// Nom canonique d'un lot, numérotation base 1 et zéro-padding.

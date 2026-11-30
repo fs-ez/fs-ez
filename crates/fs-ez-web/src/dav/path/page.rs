@@ -1,9 +1,8 @@
 use fs_ez_app::{App, AppError, FileListMode, FileListPage, FileListRequest};
 use fs_ez_core::{
-    FileWithTags, FilterExpr, Sort, SortDir, SortField, ViewId, VirtualFolderId,
-    VirtualFolderScope, datetime::format_rfc3339_utc,
+    FileWithTags, FilterExpr, Sort, SortDir, SortField, ViewId, VirtualFolderId, VirtualFolderScope,
 };
-use fs_ez_store::{CursorKey, FileCursor};
+use fs_ez_store::FileCursor;
 
 /// Requête de page du listing paginé DAV.
 #[derive(Clone)]
@@ -81,14 +80,5 @@ impl PageQuery {
 
 /// Curseur repris de la dernière entrée rendue, clé alignée sur le tri effectif.
 pub fn cursor_after(file: &FileWithTags, sort: Sort) -> FileCursor {
-    let key = match sort.field {
-        SortField::Id => CursorKey::Integer(file.file.id.0),
-        SortField::Name => CursorKey::Text(file.file.name.clone()),
-        SortField::Size => CursorKey::Integer(i64::try_from(file.file.size).unwrap_or(i64::MAX)),
-        SortField::Mtime => CursorKey::Text(format_rfc3339_utc(file.file.mtime)),
-    };
-    FileCursor {
-        key,
-        id: file.file.id.0,
-    }
+    FileCursor::after(&file.file, sort)
 }

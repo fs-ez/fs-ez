@@ -119,14 +119,11 @@ fn resolve_inner(
         _ => components.len().min(2),
     };
     let collection = resolve_collection(app, &components[..split])?;
-    if components.len() > split + 2 {
-        return Err(FsError::NotFound);
-    }
     let Some(name) = components.get(split) else {
         return Ok(Node::Collection(collection));
     };
     if let Some(batch) = collection.batch_child(app, name, cache)? {
-        return batch_node(app, collection, batch, components.get(split + 1));
+        return batch_node(app, collection, batch, &components[split + 1..]);
     }
     if components.len() > split + 1 {
         return Err(FsError::NotFound);
@@ -139,11 +136,12 @@ fn batch_node(
     app: &App,
     collection: Collection,
     batch: Collection,
-    file: Option<&String>,
+    rest: &[String],
 ) -> Result<Node, FsError> {
-    match file {
-        None => Ok(Node::Collection(batch)),
-        Some(file) => named_node(app, collection, file),
+    match rest {
+        [] => Ok(Node::Collection(batch)),
+        [file] => named_node(app, collection, file),
+        _ => Err(FsError::NotFound),
     }
 }
 
@@ -175,13 +173,7 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
                 return Ok(Node::Collection(collection));
             };
             if let Some(batch) = collection.batch_child(app, file_name, cache)? {
-                if index + 3 > components.len() {
-                    return batch_node(app, collection, batch, None);
-                }
-                if index + 3 == components.len() {
-                    return batch_node(app, collection, batch, components.get(index + 2));
-                }
-                return Err(FsError::NotFound);
+                return batch_node(app, collection, batch, &components[index + 2..]);
             }
             if index + 2 == components.len() {
                 return named_node(app, collection, file_name);
@@ -198,13 +190,7 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
             ensure_selection(app, &tags, cache, false)?;
             let collection = implicit_tag_files(components, index, tags.clone());
             if let Some(batch) = collection.batch_child(app, name, cache)? {
-                if index + 2 > components.len() {
-                    return batch_node(app, collection, batch, None);
-                }
-                if index + 2 == components.len() {
-                    return batch_node(app, collection, batch, components.get(index + 1));
-                }
-                return Err(FsError::NotFound);
+                return batch_node(app, collection, batch, &components[index + 1..]);
             }
             if index == last {
                 return named_node(app, collection, name);

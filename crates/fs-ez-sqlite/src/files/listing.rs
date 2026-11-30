@@ -7,7 +7,7 @@ use crate::query_sql;
 use crate::store::SqliteStore;
 use crate::store::{collect_rows, db};
 use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
-use fs_ez_store::{CursorKey, FileCursor, FileListQuery, Page, StoreError, StoreResult};
+use fs_ez_store::{FileCursor, FileListQuery, Page, StoreError, StoreResult};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 
@@ -206,38 +206,46 @@ struct KeysetPredicate {
     values: Vec<SqlValue>,
 }
 
+/// Colonne SQL du tri, partagée par `ORDER BY` et le prédicat keyset.
+fn sort_column(field: SortField, tag_drive: bool, folder_drive: bool) -> &'static str {
+    match field {
+        SortField::Id if folder_drive => "vf.file_id",
+        SortField::Id if tag_drive => "drive.file_id",
+        SortField::Id => "f.id",
+        SortField::Name => "f.name COLLATE BINARY",
+        SortField::Size => "f.size",
+        SortField::Mtime => "f.mtime",
+    }
+}
+
+/// Tri effectif : `recent files` impose `mtime DESC` quel que soit le tri des réglages.
+fn effective_sort(query: &FileListQuery) -> (SortField, SortDir) {
+    if query.modified_since_days.is_some() {
+        (SortField::Mtime, SortDir::Desc)
+    } else {
+        (query.sort.field, query.sort.dir)
+    }
+}
+
 /// Prédicat keyset aligné sur `order_by`, le curseur reprend la dernière ligne rendue.
 fn keyset_predicate(
     query: &FileListQuery,
     conditions: &Conditions,
     cursor: &FileCursor,
 ) -> StoreResult<KeysetPredicate> {
-    // `recent files` impose `mtime DESC` quel que soit le tri des réglages.
-    let (field, operator) = if query.modified_since_days.is_some() {
-        (SortField::Mtime, "<")
-    } else if query.sort.dir == SortDir::Asc {
-        (query.sort.field, ">")
-    } else {
-        (query.sort.field, "<")
-    };
+    let (field, dir) = effective_sort(query);
+    let operator = if dir == SortDir::Asc { ">" } else { "<" };
     let id = SqlValue::Integer(cursor.id);
     let (sql, values) = match field {
         SortField::Id => {
-            // Même expression que `order_by`, l'index de membership ou de tag porte l'ordre.
-            let expr = if conditions.membership {
-                "vf.file_id"
-            } else if conditions.tag_drive.is_some() {
-                "drive.file_id"
-            } else {
-                "f.id"
-            };
+            let expr = sort_column(field, conditions.tag_drive.is_some(), conditions.membership);
             (
                 format!("{expr} {operator} ?"),
-                vec![SqlValue::Integer(cursor_integer(cursor)?)],
+                vec![SqlValue::Integer(cursor.key.as_integer()?)],
             )
         }
         SortField::Name => {
-            let key = cursor_text(cursor)?;
+            let key = cursor.key.as_text()?;
             (
                 format!(
                     "(f.name COLLATE BINARY {operator} ? OR (f.name COLLATE BINARY = ? AND f.id {operator} ?))"
@@ -246,14 +254,14 @@ fn keyset_predicate(
             )
         }
         SortField::Size => {
-            let key = cursor_integer(cursor)?;
+            let key = cursor.key.as_integer()?;
             (
                 format!("(f.size {operator} ? OR (f.size = ? AND f.id {operator} ?))"),
                 vec![SqlValue::Integer(key), SqlValue::Integer(key), id],
             )
         }
         SortField::Mtime => {
-            let key = cursor_text(cursor)?;
+            let key = cursor.key.as_text()?;
             (
                 format!("(f.mtime {operator} ? OR (f.mtime = ? AND f.id {operator} ?))"),
                 vec![SqlValue::Text(key.clone()), SqlValue::Text(key), id],
@@ -261,20 +269,6 @@ fn keyset_predicate(
         }
     };
     Ok(KeysetPredicate { sql, values })
-}
-
-fn cursor_integer(cursor: &FileCursor) -> StoreResult<i64> {
-    match &cursor.key {
-        CursorKey::Integer(value) => Ok(*value),
-        CursorKey::Text(_) => Err(StoreError::Invalid("cursor key type".to_string())),
-    }
-}
-
-fn cursor_text(cursor: &FileCursor) -> StoreResult<String> {
-    match &cursor.key {
-        CursorKey::Text(value) => Ok(value.clone()),
-        CursorKey::Integer(_) => Err(StoreError::Invalid("cursor key type".to_string())),
-    }
 }
 
 struct Conditions {
@@ -363,23 +357,13 @@ fn order_by(query: &FileListQuery, tag_drive: bool, folder_drive: bool) -> Strin
     if query.tagged_since_days.is_some() {
         return "COALESCE((SELECT MAX(ft.created_at) FROM file_tag ft WHERE ft.file_id = f.id), '') DESC, f.id DESC".to_string();
     }
-    if query.modified_since_days.is_some() {
-        return "f.mtime DESC, f.id DESC".to_string();
-    }
-    let sort = &query.sort;
-    let direction = if sort.dir == SortDir::Asc {
-        "ASC"
+    let (field, dir) = effective_sort(query);
+    let direction = if dir == SortDir::Asc { "ASC" } else { "DESC" };
+    // `vf.file_id` et `drive.file_id` suivent l'index de parcours, ordre identique sans tri.
+    let column = sort_column(field, tag_drive, folder_drive);
+    if field == SortField::Id {
+        format!("{column} {direction}")
     } else {
-        "DESC"
-    };
-    match sort.field {
-        // `vf.file_id` suit l'index de membership, `vf.file_id = f.id` : ordre identique, aucun tri.
-        SortField::Id if folder_drive => format!("vf.file_id {direction}"),
-        // `drive.file_id` suit l'index `file_tag(tag_id, file_id)`, aucun tri temporaire.
-        SortField::Id if tag_drive => format!("drive.file_id {direction}"),
-        SortField::Id => format!("f.id {direction}"),
-        SortField::Name => format!("f.name COLLATE BINARY {direction}, f.id {direction}"),
-        SortField::Size => format!("f.size {direction}, f.id {direction}"),
-        SortField::Mtime => format!("f.mtime {direction}, f.id {direction}"),
+        format!("{column} {direction}, f.id {direction}")
     }
 }

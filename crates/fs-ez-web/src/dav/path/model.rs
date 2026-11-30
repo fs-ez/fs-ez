@@ -156,10 +156,9 @@ impl Collection {
             return Ok(None);
         };
         let total = cache.count(app, &self.key(), &source.query())?;
-        if total <= BatchPolicy::THRESHOLD as u64 {
+        let Some(batches) = BatchPolicy::batches(total) else {
             return Ok(None);
-        }
-        let batches = (total as usize).div_ceil(BatchPolicy::THRESHOLD);
+        };
         // Espace réservé : un nom de lot hors découpage ne doit jamais créer de fichier caché.
         let Some(index) = parse_batch_name(name, batches) else {
             return Err(FsError::Forbidden);

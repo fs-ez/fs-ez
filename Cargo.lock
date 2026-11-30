@@ -750,6 +750,11 @@ dependencies = [
 [[package]]
 name = "fs-ez-test-support"
 version = "0.1.0"
+dependencies = [
+ "fs-ez-core",
+ "fs-ez-store",
+ "time",
+]
 
 [[package]]
 name = "fs-ez-web"

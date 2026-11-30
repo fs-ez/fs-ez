@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn offset_pagination_covers_all_sorts_without_loss() {
+/// Jeu de cinq lignes et ordres attendus, communs aux parcours offset et keyset.
+fn sorted_fixture() -> SqliteStore {
     let store = store();
     let day1 = datetime!(2026-01-01 00:00 UTC);
     let day2 = datetime!(2026-01-02 00:00 UTC);
@@ -11,8 +11,11 @@ fn offset_pagination_covers_all_sorts_without_loss() {
     insert(&store, "/y/b", None, 20, day2);
     insert(&store, "/x/c", None, 10, day3);
     insert(&store, "/x/d", None, 40, day1);
+    store
+}
 
-    let cases = [
+fn sort_cases() -> [(SortField, SortDir, Vec<i64>); 8] {
+    [
         (SortField::Id, SortDir::Asc, vec![1, 2, 3, 4, 5]),
         (SortField::Id, SortDir::Desc, vec![5, 4, 3, 2, 1]),
         (SortField::Name, SortDir::Asc, vec![1, 2, 3, 4, 5]),
@@ -21,8 +24,13 @@ fn offset_pagination_covers_all_sorts_without_loss() {
         (SortField::Size, SortDir::Desc, vec![5, 1, 3, 4, 2]),
         (SortField::Mtime, SortDir::Asc, vec![1, 5, 2, 3, 4]),
         (SortField::Mtime, SortDir::Desc, vec![4, 3, 2, 5, 1]),
-    ];
-    for (field, dir, expected) in cases {
+    ]
+}
+
+#[test]
+fn offset_pagination_covers_all_sorts_without_loss() {
+    let store = sorted_fixture();
+    for (field, dir, expected) in sort_cases() {
         let ids = collect_ids(&store, sort(field, dir));
         assert_eq!(ids, expected, "{field:?} {dir:?}");
         assert_eq!(ids.iter().copied().collect::<HashSet<_>>().len(), 5);
@@ -85,58 +93,9 @@ fn offset_windows_are_contiguous_and_count_ignores_pagination() {
 
 #[test]
 fn keyset_cursor_covers_all_sorts_without_loss() {
-    let store = store();
-    let day1 = datetime!(2026-01-01 00:00 UTC);
-    let day2 = datetime!(2026-01-02 00:00 UTC);
-    let day3 = datetime!(2026-01-03 00:00 UTC);
-    insert(&store, "/x/a", None, 30, day1);
-    insert(&store, "/x/b", None, 10, day2);
-    insert(&store, "/y/b", None, 20, day2);
-    insert(&store, "/x/c", None, 10, day3);
-    insert(&store, "/x/d", None, 40, day1);
-
-    let cases = [
-        (SortField::Id, SortDir::Asc, vec![1, 2, 3, 4, 5]),
-        (SortField::Id, SortDir::Desc, vec![5, 4, 3, 2, 1]),
-        (SortField::Name, SortDir::Asc, vec![1, 2, 3, 4, 5]),
-        (SortField::Name, SortDir::Desc, vec![5, 4, 3, 2, 1]),
-        (SortField::Size, SortDir::Asc, vec![2, 4, 3, 1, 5]),
-        (SortField::Size, SortDir::Desc, vec![5, 1, 3, 4, 2]),
-        (SortField::Mtime, SortDir::Asc, vec![1, 5, 2, 3, 4]),
-        (SortField::Mtime, SortDir::Desc, vec![4, 3, 2, 5, 1]),
-    ];
-    for (field, dir, expected) in cases {
-        let order = sort(field, dir);
-        let mut ids = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = store
-                .list_files(&FileListQuery {
-                    after: cursor,
-                    ..query(order, 0, 2)
-                })
-                .expect("page curseur");
-            ids.extend(page.items.iter().map(|item| item.file.id.0));
-            match (page.next_offset, page.items.last()) {
-                (Some(_), Some(last)) => {
-                    let key = match field {
-                        SortField::Id => CursorKey::Integer(last.file.id.0),
-                        SortField::Name => CursorKey::Text(last.file.name.clone()),
-                        SortField::Size => {
-                            CursorKey::Integer(i64::try_from(last.file.size).expect("taille"))
-                        }
-                        SortField::Mtime => CursorKey::Text(
-                            fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime),
-                        ),
-                    };
-                    cursor = Some(FileCursor {
-                        key,
-                        id: last.file.id.0,
-                    });
-                }
-                _ => break,
-            }
-        }
+    let store = sorted_fixture();
+    for (field, dir, expected) in sort_cases() {
+        let ids = keyset_ids(&store, &query(sort(field, dir), 0, 2), field);
         assert_eq!(ids, expected, "{field:?} {dir:?}");
     }
 }
@@ -150,28 +109,14 @@ fn keyset_follows_recent_files_mtime_order() {
     insert(&store, "/c", None, 0, now - Duration::days(1));
     insert(&store, "/d", None, 0, now - Duration::days(2));
 
-    let mut ids = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = store
-            .list_files(&FileListQuery {
-                modified_since_days: Some(7),
-                after: cursor,
-                ..query(sort(SortField::Name, SortDir::Asc), 0, 2)
-            })
-            .expect("page recente");
-        ids.extend(page.items.iter().map(|item| item.file.id.0));
-        match (page.next_offset, page.items.last()) {
-            (Some(_), Some(last)) => {
-                cursor = Some(FileCursor {
-                    key: CursorKey::Text(fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime)),
-                    id: last.file.id.0,
-                });
-            }
-            _ => break,
-        }
-    }
-    assert_eq!(ids, vec![2, 3, 4, 1]);
+    let recent = FileListQuery {
+        modified_since_days: Some(7),
+        ..query(sort(SortField::Name, SortDir::Asc), 0, 2)
+    };
+    assert_eq!(
+        keyset_ids(&store, &recent, SortField::Mtime),
+        vec![2, 3, 4, 1]
+    );
 }
 
 #[test]
@@ -380,20 +325,7 @@ fn keyset_ids(store: &SqliteStore, base: &FileListQuery, field: SortField) -> Ve
         ids.extend(page.items.iter().map(|item| item.file.id.0));
         match (page.next_offset, page.items.last()) {
             (Some(_), Some(last)) => {
-                let key = match field {
-                    SortField::Id => CursorKey::Integer(last.file.id.0),
-                    SortField::Name => CursorKey::Text(last.file.name.clone()),
-                    SortField::Size => {
-                        CursorKey::Integer(i64::try_from(last.file.size).expect("taille"))
-                    }
-                    SortField::Mtime => {
-                        CursorKey::Text(fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime))
-                    }
-                };
-                cursor = Some(FileCursor {
-                    key,
-                    id: last.file.id.0,
-                });
+                cursor = Some(FileCursor::after(&last.file, sort(field, SortDir::Asc)));
             }
             _ => return ids,
         }

@@ -111,41 +111,25 @@ pub(super) fn page_window(
                     blocking_join(app, move |app| source.page(app, cursor, offset, limit)).await;
                 match page {
                     Ok(Ok(page)) => {
-                        let next_offset = page.next_offset;
-                        match state.remaining {
-                            Some(remaining) => {
-                                let left = remaining.saturating_sub(page.items.len());
-                                state.remaining = Some(left);
-                                if let Some(next) = next_offset {
-                                    if state.cursor_mode {
-                                        match page.items.last() {
-                                            Some(last) => {
-                                                let sort = state.source.cursor_sort(page.sort);
-                                                state.cursor = Some(path::cursor_after(last, sort));
-                                            }
-                                            None => state.done = true,
-                                        }
-                                    } else {
-                                        state.offset = next;
-                                    }
-                                } else {
-                                    state.done = true;
+                        let left = state
+                            .remaining
+                            .map(|remaining| remaining.saturating_sub(page.items.len()));
+                        if let Some(left) = left {
+                            state.remaining = Some(left);
+                        }
+                        match page.next_offset {
+                            Some(_) if state.cursor_mode => match page.items.last() {
+                                Some(last) => {
+                                    let sort = state.source.cursor_sort(page.sort);
+                                    state.cursor = Some(path::cursor_after(last, sort));
                                 }
-                                if left == 0 {
-                                    state.done = true;
-                                }
-                            }
-                            None => match next_offset {
-                                Some(_) if state.cursor_mode => match page.items.last() {
-                                    Some(last) => {
-                                        let sort = state.source.cursor_sort(page.sort);
-                                        state.cursor = Some(path::cursor_after(last, sort));
-                                    }
-                                    None => state.done = true,
-                                },
-                                Some(next) => state.offset = next,
                                 None => state.done = true,
                             },
+                            Some(next) => state.offset = next,
+                            None => state.done = true,
+                        }
+                        if left == Some(0) {
+                            state.done = true;
                         }
                         state.buffer.extend(page.items.iter().map(|item| Entry {
                             name: virtual_file_name(&item.file).into_bytes(),

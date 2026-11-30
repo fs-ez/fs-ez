@@ -1,7 +1,8 @@
 //! Types de requête et d'enregistrement échangés avec les ports.
 
 use fs_ez_core::{
-    ApiTokenId, FilterExpr, SessionId, Sort, UserId, VirtualFolderScope, has_unsafe_text,
+    ApiTokenId, FileRecord, FilterExpr, SessionId, Sort, SortField, UserId, VirtualFolderScope,
+    datetime::format_rfc3339_utc, has_unsafe_text,
 };
 use time::OffsetDateTime;
 
@@ -50,11 +51,40 @@ pub enum CursorKey {
     Text(String),
 }
 
+impl CursorKey {
+    pub fn as_integer(&self) -> StoreResult<i64> {
+        match self {
+            Self::Integer(value) => Ok(*value),
+            Self::Text(_) => Err(StoreError::Invalid("cursor key type".to_string())),
+        }
+    }
+
+    pub fn as_text(&self) -> StoreResult<String> {
+        match self {
+            Self::Text(value) => Ok(value.clone()),
+            Self::Integer(_) => Err(StoreError::Invalid("cursor key type".to_string())),
+        }
+    }
+}
+
 /// Curseur keyset : clé de tri de la dernière ligne rendue et identifiant de départage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCursor {
     pub key: CursorKey,
     pub id: i64,
+}
+
+impl FileCursor {
+    /// Curseur repris de la dernière ligne rendue, clé alignée sur le tri effectif.
+    pub fn after(file: &FileRecord, sort: Sort) -> Self {
+        let key = match sort.field {
+            SortField::Id => CursorKey::Integer(file.id.0),
+            SortField::Name => CursorKey::Text(file.name.clone()),
+            SortField::Size => CursorKey::Integer(i64::try_from(file.size).unwrap_or(i64::MAX)),
+            SortField::Mtime => CursorKey::Text(format_rfc3339_utc(file.mtime)),
+        };
+        Self { key, id: file.id.0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

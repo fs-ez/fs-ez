@@ -132,32 +132,10 @@ impl DavFs {
                 );
                 Ok(boxed_entries(entries))
             }
-            CollectionKind::TagFiles { tags } => {
-                batch_stream(
-                    app,
-                    self.selection_cache.clone(),
-                    collection.key(),
-                    PageQuery::Tags(path::tag_names(tags)),
-                )
-                .await
-            }
-            CollectionKind::View { view } => {
-                batch_stream(
-                    app,
-                    self.selection_cache.clone(),
-                    collection.key(),
-                    PageQuery::View(view.id),
-                )
-                .await
-            }
-            CollectionKind::SmartView { view } => {
-                batch_stream(
-                    app,
-                    self.selection_cache.clone(),
-                    collection.key(),
-                    PageQuery::Mode(view.mode()),
-                )
-                .await
+            CollectionKind::TagFiles { .. }
+            | CollectionKind::View { .. }
+            | CollectionKind::SmartView { .. } => {
+                batch_collection_stream(app, self.selection_cache.clone(), &collection).await
             }
             CollectionKind::Batch { source, index } => {
                 batch_window(
@@ -179,6 +157,18 @@ impl DavFs {
     }
 }
 
+/// Listing d'une collection plafonnable, requête issue de son type.
+async fn batch_collection_stream(
+    app: Arc<App>,
+    cache: SelectionCache,
+    collection: &path::Collection,
+) -> Result<FsStream<Box<dyn DavDirEntry>>, FsError> {
+    let Some(source) = collection.kind.batch_source() else {
+        return Err(FsError::NotFound);
+    };
+    batch_stream(app, cache, collection.key(), source.query()).await
+}
+
 /// Listing plafonné : au-delà du seuil, seules les sous-collections de lots sont exposées.
 async fn batch_stream(
     app: Arc<App>,
@@ -191,10 +181,9 @@ async fn batch_stream(
         cache.count(app, &key, &counted)
     })
     .await?;
-    if total <= BatchPolicy::THRESHOLD as u64 {
+    let Some(batches) = BatchPolicy::batches(total) else {
         return Ok(page_stream(app, source));
-    }
-    let batches = (total as usize).div_ceil(BatchPolicy::THRESHOLD);
+    };
     let entries: Vec<Entry> = (1..=batches)
         .map(|index| collection_entry(batch_name(index, batches)))
         .collect();

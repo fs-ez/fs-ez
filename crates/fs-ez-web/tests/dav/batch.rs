@@ -1,6 +1,6 @@
 //! Tests WebDAV du plafonnement des collections de fichiers en lots `batch NNNN`.
 
-use fs_ez_core::{FileId, FileKind, NewFile, TagId};
+use fs_ez_core::{FileId, TagId};
 
 use super::support::*;
 use crate::common::*;
@@ -8,32 +8,7 @@ use crate::common::*;
 const THRESHOLD: usize = fs_ez_web::dav::BatchPolicy::THRESHOLD;
 
 fn seed_untagged(fixture: &Fixture, count: usize, prefix: &str, tag: Option<TagId>) -> Vec<FileId> {
-    let now = time::OffsetDateTime::now_utc();
-    let files: Vec<NewFile> = (0..count)
-        .map(|index| NewFile {
-            path: std::path::PathBuf::from(format!("/seed/{prefix}-{index:05}.txt")),
-            path_display: format!("/seed/{prefix}-{index:05}.txt"),
-            name: format!("{prefix}-{index:05}.txt"),
-            dir: "/seed".to_string(),
-            size: 1,
-            mtime: now,
-            kind: FileKind::File,
-            fingerprint: None,
-        })
-        .collect();
-    let ids = fixture
-        .app
-        .store
-        .insert_files_batch(&files)
-        .expect("insertion");
-    if let Some(tag) = tag {
-        fixture
-            .app
-            .store
-            .add_tags_batch(&ids, &[tag], true, now)
-            .expect("tags");
-    }
-    ids
+    fs_ez_test_support::seed::files(&*fixture.app.store, "/seed", prefix, 5, count, tag)
 }
 
 fn href_count(body: &str) -> usize {
