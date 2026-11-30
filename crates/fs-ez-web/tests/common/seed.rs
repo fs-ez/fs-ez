@@ -77,6 +77,7 @@ impl Fixture {
                 virtual_folder: None,
                 sort: Sort::default(),
                 offset: 0,
+                after: None,
                 limit: 10,
             })
             .expect("fichiers")

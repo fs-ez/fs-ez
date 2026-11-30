@@ -7,7 +7,7 @@ use crate::query_sql;
 use crate::store::SqliteStore;
 use crate::store::{collect_rows, db};
 use fs_ez_core::{FileRecord, FileWithTags, FilterExpr, SortDir, SortField};
-use fs_ez_store::{FileListQuery, Page, StoreError, StoreResult};
+use fs_ez_store::{CursorKey, FileCursor, FileListQuery, Page, StoreError, StoreResult};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 
@@ -141,17 +141,35 @@ pub(super) fn file_matches_filter(
 }
 
 fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page<FileWithTags>> {
-    let conditions = conditions(query)?;
+    let mut conditions = conditions(query)?;
     let from = from_clause(&conditions);
     // L'index `file_tag` rend l'ordre par `file_id` gratuit, la table `file` ne le prouve pas.
     let tag_drive = conditions.tag_drive.is_some();
     // L'index de membership suit `file_id`, `vf.file_id = f.id`, même ordre sans tri.
     let folder_drive = conditions.membership;
+    // `recently tagged` trie sur une date calculée sans index, le curseur keyset ne s'applique pas.
+    let cursor = query
+        .after
+        .as_ref()
+        .filter(|_| query.tagged_since_days.is_none());
+    let offset = match cursor {
+        Some(cursor) => {
+            let keyset = keyset_predicate(query, &conditions, cursor)?;
+            conditions.where_sql = if conditions.where_sql.is_empty() {
+                format!(" WHERE {}", keyset.sql)
+            } else {
+                format!("{} AND {}", conditions.where_sql, keyset.sql)
+            };
+            conditions.values.extend(keyset.values);
+            0
+        }
+        None => {
+            i64::try_from(query.offset).map_err(|_| StoreError::Invalid("offset".to_string()))?
+        }
+    };
     let mut values = conditions.values;
     let limit =
         i64::try_from(query.limit + 1).map_err(|_| StoreError::Invalid("limit".to_string()))?;
-    let offset =
-        i64::try_from(query.offset).map_err(|_| StoreError::Invalid("offset".to_string()))?;
     values.push(SqlValue::Integer(limit));
     values.push(SqlValue::Integer(offset));
     let where_sql = &conditions.where_sql;
@@ -181,6 +199,82 @@ fn list_files_conn(conn: &Connection, query: &FileListQuery) -> StoreResult<Page
         })
         .collect();
     Ok(Page { items, next_offset })
+}
+
+struct KeysetPredicate {
+    sql: String,
+    values: Vec<SqlValue>,
+}
+
+/// Prédicat keyset aligné sur `order_by`, le curseur reprend la dernière ligne rendue.
+fn keyset_predicate(
+    query: &FileListQuery,
+    conditions: &Conditions,
+    cursor: &FileCursor,
+) -> StoreResult<KeysetPredicate> {
+    // `recent files` impose `mtime DESC` quel que soit le tri des réglages.
+    let (field, operator) = if query.modified_since_days.is_some() {
+        (SortField::Mtime, "<")
+    } else if query.sort.dir == SortDir::Asc {
+        (query.sort.field, ">")
+    } else {
+        (query.sort.field, "<")
+    };
+    let id = SqlValue::Integer(cursor.id);
+    let (sql, values) = match field {
+        SortField::Id => {
+            // Même expression que `order_by`, l'index de membership ou de tag porte l'ordre.
+            let expr = if conditions.membership {
+                "vf.file_id"
+            } else if conditions.tag_drive.is_some() {
+                "drive.file_id"
+            } else {
+                "f.id"
+            };
+            (
+                format!("{expr} {operator} ?"),
+                vec![SqlValue::Integer(cursor_integer(cursor)?)],
+            )
+        }
+        SortField::Name => {
+            let key = cursor_text(cursor)?;
+            (
+                format!(
+                    "(f.name COLLATE BINARY {operator} ? OR (f.name COLLATE BINARY = ? AND f.id {operator} ?))"
+                ),
+                vec![SqlValue::Text(key.clone()), SqlValue::Text(key), id],
+            )
+        }
+        SortField::Size => {
+            let key = cursor_integer(cursor)?;
+            (
+                format!("(f.size {operator} ? OR (f.size = ? AND f.id {operator} ?))"),
+                vec![SqlValue::Integer(key), SqlValue::Integer(key), id],
+            )
+        }
+        SortField::Mtime => {
+            let key = cursor_text(cursor)?;
+            (
+                format!("(f.mtime {operator} ? OR (f.mtime = ? AND f.id {operator} ?))"),
+                vec![SqlValue::Text(key.clone()), SqlValue::Text(key), id],
+            )
+        }
+    };
+    Ok(KeysetPredicate { sql, values })
+}
+
+fn cursor_integer(cursor: &FileCursor) -> StoreResult<i64> {
+    match &cursor.key {
+        CursorKey::Integer(value) => Ok(*value),
+        CursorKey::Text(_) => Err(StoreError::Invalid("cursor key type".to_string())),
+    }
+}
+
+fn cursor_text(cursor: &FileCursor) -> StoreResult<String> {
+    match &cursor.key {
+        CursorKey::Text(value) => Ok(value.clone()),
+        CursorKey::Integer(_) => Err(StoreError::Invalid("cursor key type".to_string())),
+    }
 }
 
 struct Conditions {

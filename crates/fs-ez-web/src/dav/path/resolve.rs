@@ -5,6 +5,7 @@ use fs_ez_app::App;
 use fs_ez_core::{FileRecord, Tag, VirtualFolderId, virtual_file_name};
 
 use super::super::logging;
+use super::batch::BatchPolicy;
 use super::cache::SelectionCache;
 use super::children::{find_tag, find_view_group, find_view_in_group, find_virtual_folder_child};
 use super::error::{fs_error, store_error};
@@ -42,7 +43,7 @@ pub fn parse_components(raw: &[u8]) -> Result<Vec<String>, FsError> {
     }
     // views imbrique groupe puis vue, tags et inbox acceptent une arborescence d'import, les autres gardent deux niveaux.
     let max = match components.first().map(String::as_str) {
-        Some(VIEWS_DIR) => 4,
+        Some(VIEWS_DIR) => 5,
         Some(TAGS_DIR | INBOX_DIR | VIRTUAL_FOLDERS_DIR) => MAX_TAG_COMPONENTS,
         _ => 3,
     };
@@ -71,6 +72,13 @@ pub fn resolve_with(
 
 /// Chemins dont la structure impose un fichier : aucun scan complet de collection.
 pub fn structure_is_file(components: &[String]) -> bool {
+    // Un segment de lot peut désigner une collection même à la profondeur d'un fichier.
+    if components
+        .iter()
+        .any(|component| component.starts_with(BatchPolicy::PREFIX))
+    {
+        return false;
+    }
     match components.first().map(String::as_str) {
         Some(TAGS_DIR) => components
             .iter()
@@ -111,13 +119,32 @@ fn resolve_inner(
         _ => components.len().min(2),
     };
     let collection = resolve_collection(app, &components[..split])?;
-    if components.len() > split + 1 {
+    if components.len() > split + 2 {
         return Err(FsError::NotFound);
     }
     let Some(name) = components.get(split) else {
         return Ok(Node::Collection(collection));
     };
+    if let Some(batch) = collection.batch_child(app, name, cache)? {
+        return batch_node(app, collection, batch, components.get(split + 1));
+    }
+    if components.len() > split + 1 {
+        return Err(FsError::NotFound);
+    }
     named_node(app, collection, name)
+}
+
+/// Lot seul ou fichier réel sous son lot, le segment de lot est retiré des opérations fichier.
+fn batch_node(
+    app: &App,
+    collection: Collection,
+    batch: Collection,
+    file: Option<&String>,
+) -> Result<Node, FsError> {
+    match file {
+        None => Ok(Node::Collection(batch)),
+        Some(file) => named_node(app, collection, file),
+    }
 }
 
 /// Sélection `tags/{tag}/{tag}...`, `All Files` terminal ou suivi d'un alias.
@@ -147,16 +174,41 @@ fn resolve_tags(app: &App, components: &[String], cache: &SelectionCache) -> Res
             let Some(file_name) = components.get(index + 1) else {
                 return Ok(Node::Collection(collection));
             };
+            if let Some(batch) = collection.batch_child(app, file_name, cache)? {
+                if index + 3 > components.len() {
+                    return batch_node(app, collection, batch, None);
+                }
+                if index + 3 == components.len() {
+                    return batch_node(app, collection, batch, components.get(index + 2));
+                }
+                return Err(FsError::NotFound);
+            }
             if index + 2 == components.len() {
                 return named_node(app, collection, file_name);
             }
             // Sous-dossier d'import : tous les fichiers sont aplatis avec les tags de la sélection.
             return Ok(tag_files_upload(tags, components));
         }
-        // Sélection complète : plus aucun tag à proposer, le dernier segment est un fichier.
-        if index == last && !empty_scope && !tags.is_empty() && cache.complete(app, &tags)? {
+        // Sélection complète : plus aucun tag à proposer, les segments suivants nomment un fichier ou un lot.
+        if !empty_scope
+            && !tags.is_empty()
+            && (index == last || name.starts_with(BatchPolicy::PREFIX))
+            && cache.complete(app, &tags)?
+        {
             ensure_selection(app, &tags, cache, false)?;
-            return named_node(app, tag_files_collection(components, index, tags), name);
+            let collection = implicit_tag_files(components, index, tags.clone());
+            if let Some(batch) = collection.batch_child(app, name, cache)? {
+                if index + 2 > components.len() {
+                    return batch_node(app, collection, batch, None);
+                }
+                if index + 2 == components.len() {
+                    return batch_node(app, collection, batch, components.get(index + 1));
+                }
+                return Err(FsError::NotFound);
+            }
+            if index == last {
+                return named_node(app, collection, name);
+            }
         }
         let tag = match find_tag(app, name, empty_scope, cache) {
             Ok(tag) => tag,
@@ -256,6 +308,14 @@ fn tag_files_collection(components: &[String], tag_end: usize, tags: Vec<Tag>) -
     let mut path = components[..tag_end].to_vec();
     path.push(FILES_DIR.to_string());
     Collection::new(CollectionKind::TagFiles { tags }, path)
+}
+
+/// Collection `TagFiles` implicite, le chemin DAV ne contient pas `All Files`.
+fn implicit_tag_files(components: &[String], index: usize, tags: Vec<Tag>) -> Collection {
+    Collection::new(
+        CollectionKind::TagFiles { tags },
+        components[..index].to_vec(),
+    )
 }
 
 /// Dossier d'import sous une sélection, aplati avec ses tags.
@@ -374,6 +434,7 @@ fn member(app: &App, collection: &Collection, record: &FileRecord) -> Result<boo
         | CollectionKind::EmptyTags { .. }
         | CollectionKind::ViewGroup { .. }
         | CollectionKind::VirtualFolderPath
+        | CollectionKind::Batch { .. }
         | CollectionKind::Inbox => false,
     };
     Ok(member)

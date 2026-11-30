@@ -12,9 +12,13 @@ use fs_ez_app::App;
 
 use super::DavFs;
 use super::meta::{Entry, FileMeta};
-use super::stream::{boxed_entries, chain_entry, page_stream, prepend_entries};
-use super::util::{call_app, io_error};
-use crate::dav::path::{self, CollectionKind, Node, PageQuery, SmartView};
+use super::stream::{
+    PageStart, boxed_entries, chain_entry, page_stream, page_window, prepend_entries,
+};
+use super::util::{call_app, call_fs, io_error};
+use crate::dav::path::{
+    self, BatchPolicy, CollectionKind, Node, PageQuery, SelectionCache, SmartView, batch_name,
+};
 
 impl DavFs {
     pub(super) async fn read_dir_inner(
@@ -98,7 +102,13 @@ impl DavFs {
                 let empty_available = empty.iter().any(|(_, tag)| !selected.contains(&tag.id));
                 // Fond de sélection : aucun tag à proposer, les fichiers remplacent `All Files`.
                 if remaining.is_empty() && !empty_selected {
-                    let files = page_stream(app, PageQuery::Tags(names));
+                    let files = batch_stream(
+                        Arc::clone(&app),
+                        self.selection_cache.clone(),
+                        collection.key(),
+                        PageQuery::Tags(names),
+                    )
+                    .await?;
                     if !empty_available {
                         return Ok(files);
                     }
@@ -123,11 +133,41 @@ impl DavFs {
                 Ok(boxed_entries(entries))
             }
             CollectionKind::TagFiles { tags } => {
-                Ok(page_stream(app, PageQuery::Tags(path::tag_names(tags))))
+                batch_stream(
+                    app,
+                    self.selection_cache.clone(),
+                    collection.key(),
+                    PageQuery::Tags(path::tag_names(tags)),
+                )
+                .await
             }
-            CollectionKind::View { view } => Ok(page_stream(app, PageQuery::View(view.id))),
+            CollectionKind::View { view } => {
+                batch_stream(
+                    app,
+                    self.selection_cache.clone(),
+                    collection.key(),
+                    PageQuery::View(view.id),
+                )
+                .await
+            }
             CollectionKind::SmartView { view } => {
-                Ok(page_stream(app, PageQuery::Mode(view.mode())))
+                batch_stream(
+                    app,
+                    self.selection_cache.clone(),
+                    collection.key(),
+                    PageQuery::Mode(view.mode()),
+                )
+                .await
+            }
+            CollectionKind::Batch { source, index } => {
+                batch_window(
+                    app,
+                    self.selection_cache.clone(),
+                    &collection.components,
+                    source.query(),
+                    *index,
+                )
+                .await
             }
             CollectionKind::Inbox => inbox_stream(&app).await,
             CollectionKind::VirtualFolders => virtual_folder_stream(&app, None).await,
@@ -137,6 +177,57 @@ impl DavFs {
             CollectionKind::VirtualFolderPath => Err(FsError::NotFound),
         }
     }
+}
+
+/// Listing plafonné : au-delà du seuil, seules les sous-collections de lots sont exposées.
+async fn batch_stream(
+    app: Arc<App>,
+    cache: SelectionCache,
+    key: String,
+    source: PageQuery,
+) -> Result<FsStream<Box<dyn DavDirEntry>>, FsError> {
+    let counted = source.clone();
+    let total = call_fs(Arc::clone(&app), move |app| {
+        cache.count(app, &key, &counted)
+    })
+    .await?;
+    if total <= BatchPolicy::THRESHOLD as u64 {
+        return Ok(page_stream(app, source));
+    }
+    let batches = (total as usize).div_ceil(BatchPolicy::THRESHOLD);
+    let entries: Vec<Entry> = (1..=batches)
+        .map(|index| collection_entry(batch_name(index, batches)))
+        .collect();
+    Ok(boxed_entries(entries))
+}
+
+/// Fenêtre d'un lot, ancre keyset sauf tri calculé sans curseur où l'offset reste le repli.
+async fn batch_window(
+    app: Arc<App>,
+    cache: SelectionCache,
+    components: &[String],
+    source: PageQuery,
+    index: usize,
+) -> Result<FsStream<Box<dyn DavDirEntry>>, FsError> {
+    let limit = Some(BatchPolicy::THRESHOLD);
+    if !source.supports_cursor() {
+        let offset = index
+            .saturating_sub(1)
+            .saturating_mul(BatchPolicy::THRESHOLD);
+        return Ok(page_window(app, source, PageStart::Offset(offset), limit));
+    }
+    let key = components[..components.len().saturating_sub(1)].join("/");
+    let anchored = source.clone();
+    let anchor = call_fs(Arc::clone(&app), move |app| {
+        cache.anchor(app, &key, &anchored, index)
+    })
+    .await?;
+    let start = match (anchor, index) {
+        (Some(cursor), _) => PageStart::After(cursor),
+        (None, 1) => PageStart::Origin,
+        (None, _) => return Err(FsError::NotFound),
+    };
+    Ok(page_window(app, source, start, limit))
 }
 
 /// Entrée de collection sans métadonnées disque, seul le nom varie.

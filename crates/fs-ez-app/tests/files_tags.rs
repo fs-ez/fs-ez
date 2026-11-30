@@ -29,6 +29,7 @@ fn all_files_query() -> FileListQuery {
             dir: SortDir::Asc,
         },
         offset: 0,
+        after: None,
         limit: 50,
     }
 }

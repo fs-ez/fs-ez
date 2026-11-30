@@ -102,4 +102,9 @@ impl DavFs {
             selection_cache: crate::dav::path::SelectionCache::default(),
         }
     }
+
+    /// Cache partagé, un écouteur d'événements le vide sur toute mutation locale.
+    pub(crate) fn cache(&self) -> crate::dav::path::SelectionCache {
+        self.selection_cache.clone()
+    }
 }

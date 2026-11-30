@@ -13,8 +13,8 @@ pub use ports::{
     ViewStore, VirtualFolderStore,
 };
 pub use types::{
-    ApiTokenRecord, FileListQuery, MAX_PAGE_SIZE, MAX_TEXT_LEN, SessionRecord, UserRecord,
-    normalize_api_token_name, validate_page_limit,
+    ApiTokenRecord, CursorKey, FileCursor, FileListQuery, MAX_PAGE_SIZE, MAX_TEXT_LEN,
+    SessionRecord, UserRecord, normalize_api_token_name, validate_page_limit,
 };
 
 #[cfg(test)]

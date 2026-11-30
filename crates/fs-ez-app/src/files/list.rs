@@ -1,7 +1,7 @@
 //! Cas d'usage unique de lecture d'une liste de fichiers, partagé par l'UI, l'API et la CLI.
 
 use fs_ez_core::{FileWithTags, FilterExpr, SavedView, Sort, ViewId, VirtualFolderScope};
-use fs_ez_store::{FileListQuery, Page};
+use fs_ez_store::{FileCursor, FileListQuery, Page};
 
 use crate::app::App;
 use crate::error::AppError;
@@ -32,6 +32,8 @@ pub struct FileListRequest {
     pub sort: Option<Sort>,
     /// Saut direct du scroll virtuel.
     pub offset: usize,
+    /// Curseur keyset du listing séquentiel, prioritaire sur `offset`.
+    pub after: Option<FileCursor>,
     pub limit: usize,
     pub total: bool,
 }
@@ -49,6 +51,7 @@ impl FileListRequest {
             recent_file_days: None,
             sort: None,
             offset: 0,
+            after: None,
             limit,
             total: false,
         }
@@ -78,6 +81,41 @@ impl FileListPage {
 impl App {
     /// Résout vue, défauts, filtres et mode une seule fois pour toutes les façades.
     pub fn list_files_page(&self, request: &FileListRequest) -> Result<FileListPage, AppError> {
+        let (query, sort, view) = self.list_query(request)?;
+        let total = if request.total {
+            Some(self.store.count_files_query(&query)?)
+        } else {
+            None
+        };
+        // Total nul : aucune ligne à lire, le listing complet d'une portée racine vide est évité.
+        let page = if total == Some(0) {
+            Page {
+                items: Vec::new(),
+                next_offset: None,
+            }
+        } else {
+            self.store.list_files(&query)?
+        };
+        Ok(FileListPage {
+            items: page.items,
+            next_offset: page.next_offset,
+            total,
+            sort,
+            view,
+        })
+    }
+
+    /// Total de la requête, même normalisation que le listing, pagination ignorée.
+    pub fn count_files_page(&self, request: &FileListRequest) -> Result<u64, AppError> {
+        let (query, _, _) = self.list_query(request)?;
+        Ok(self.store.count_files_query(&query)?)
+    }
+
+    /// Traduction unique de la requête d'adaptateur en requête de store.
+    fn list_query(
+        &self,
+        request: &FileListRequest,
+    ) -> Result<(FileListQuery, Sort, Option<SavedView>), AppError> {
         if request.offset > 1_000_000 {
             return Err(AppError::Invalid("offset too large".to_string()));
         }
@@ -130,26 +168,7 @@ impl App {
             .filter(|text| !text.is_empty())
             .map(str::to_string);
         query.offset = request.offset;
-        let total = if request.total {
-            Some(self.store.count_files_query(&query)?)
-        } else {
-            None
-        };
-        // Total nul : aucune ligne à lire, le listing complet d'une portée racine vide est évité.
-        let page = if total == Some(0) {
-            Page {
-                items: Vec::new(),
-                next_offset: None,
-            }
-        } else {
-            self.store.list_files(&query)?
-        };
-        Ok(FileListPage {
-            items: page.items,
-            next_offset: page.next_offset,
-            total,
-            sort,
-            view,
-        })
+        query.after = request.after.clone();
+        Ok((query, sort, view))
     }
 }

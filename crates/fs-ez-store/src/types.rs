@@ -43,6 +43,20 @@ fn exclusive(condition: bool, message: &str) -> StoreResult<()> {
     }
 }
 
+/// Valeur de la dernière ligne d'une page, comparée au tri courant pour un curseur keyset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CursorKey {
+    Integer(i64),
+    Text(String),
+}
+
+/// Curseur keyset : clé de tri de la dernière ligne rendue et identifiant de départage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCursor {
+    pub key: CursorKey,
+    pub id: i64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileListQuery {
     pub filter: Option<FilterExpr>,
@@ -56,6 +70,8 @@ pub struct FileListQuery {
     pub virtual_folder: Option<VirtualFolderScope>,
     pub sort: Sort,
     pub offset: usize,
+    /// Curseur keyset, remplace l'offset pour les tris indexés, absent = pagination par offset.
+    pub after: Option<FileCursor>,
     /// Borné par l'appelant entre 1 et 500.
     pub limit: usize,
 }
@@ -72,6 +88,7 @@ impl FileListQuery {
             virtual_folder: None,
             sort,
             offset: 0,
+            after: None,
             limit,
         }
     }

@@ -69,6 +69,7 @@ pub fn list_query(
         virtual_folder: None,
         sort,
         offset,
+        after: None,
         limit,
     }
 }

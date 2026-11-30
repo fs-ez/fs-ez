@@ -38,13 +38,19 @@ where
     T: Send + 'static,
     F: FnOnce(&App) -> Result<T, fs_ez_app::AppError> + Send + 'static,
 {
-    blocking_join(app, f)
-        .await
-        .map_err(|error| {
-            tracing::warn!(target: logging::TARGET, %error, "dav blocking task failed");
-            FsError::GeneralFailure
-        })?
-        .map_err(path::fs_error)
+    call_fs(app, move |app| f(app).map_err(path::fs_error)).await
+}
+
+/// Variante qui rend déjà une erreur DAV, comptage et ancres de lots.
+pub(super) async fn call_fs<T, F>(app: Arc<App>, f: F) -> Result<T, FsError>
+where
+    T: Send + 'static,
+    F: FnOnce(&App) -> Result<T, FsError> + Send + 'static,
+{
+    blocking_join(app, f).await.map_err(|error| {
+        tracing::warn!(target: logging::TARGET, %error, "dav blocking task failed");
+        FsError::GeneralFailure
+    })?
 }
 
 /// Clés DAV des dossiers d'import sous la base canonique, feuille incluse.

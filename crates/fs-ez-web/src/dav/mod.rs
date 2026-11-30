@@ -6,11 +6,15 @@
 //! DELETE supprime un alias et son fichier, refuse une collection, seuls les temporaires DAV et les alias sont supprimables.
 //! DELETE dans l'inbox reste interdit, un alias ne supprime jamais son fichier pendant un MOVE.
 //! PROPFIND Depth 1 lit les collections par pages SQL de 500, sans liste complète en mémoire.
+//! Listing DAV par curseur keyset, offset seulement pour `recently tagged`, réponse comprimée en gzip si le client l'annonce.
+//! Collections de fichiers au-delà de `BatchPolicy::THRESHOLD` exposées en dossiers `batch NNNN`, accès keyset par lot.
+//! Un fichier sous un lot résout vers son alias réel, un PUT ou MKCOL visant la racine d'un lot est refusé.
 //! Le protocole XML, Range, conditionnelles et LOCK/UNLOCK sont délégués à `dav-server`.
 
 pub mod auth;
 pub(crate) mod backend;
 mod cache;
+mod compress;
 pub(crate) mod locks;
 pub(crate) mod logging;
 pub(crate) mod path;
@@ -32,10 +36,13 @@ use percent_encoding::percent_decode_str;
 use time::OffsetDateTime;
 
 use crate::backend::{Backend, blocking_join};
-use crate::state::AppState;
+use crate::state::{AppState, Event};
 
 use backend::{DavCredentials, DavFs};
 use cache::TtlMap;
+
+/// Politique de plafonnement exposée aux tests d'intégration.
+pub use path::BatchPolicy;
 
 /// Révocation effective en quelques secondes, `touch_api_token` groupé sur la fenêtre.
 const TOKEN_CACHE_TTL: Duration = Duration::from_secs(3);
@@ -100,17 +107,40 @@ pub fn service(
     ] {
         methods.remove(method);
     }
+    let filesystem = DavFs::new(app, max_upload, events.clone());
+    let cache = filesystem.cache();
     let handler = DavHandler::builder()
-        .filesystem(Box::new(DavFs::new(app, max_upload, events)))
+        .filesystem(Box::new(filesystem))
         .locksystem(locks::ExpiringLs::new())
         .strip_prefix("/dav")
         .methods(methods)
         .principal("fs-ez")
         .build_handler();
+    watch_changes(events, cache);
     DavService {
         handler,
         max_upload,
         tokens: TokenCache::default(),
+    }
+}
+
+/// Les mutations locales partagent la connexion SQLite, `data_version` ne les voit pas.
+/// Thread dédié : le routeur peut être construit hors runtime Tokio.
+fn watch_changes(events: tokio::sync::broadcast::Sender<Event>, cache: path::SelectionCache) {
+    let mut receiver = events.subscribe();
+    let spawned = std::thread::Builder::new()
+        .name("dav-change-watch".to_string())
+        .spawn(move || {
+            loop {
+                match receiver.blocking_recv() {
+                    Ok(_) => cache.clear(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => cache.clear(),
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(target: logging::TARGET, %error, "dav change watcher failed");
     }
 }
 
@@ -251,17 +281,45 @@ async fn handle(service: &DavService, mut req: Request) -> Response {
         allow_folder_tree_delete: method == Method::DELETE,
         mtime: request_mtime(&req),
     };
+    let gzip = method.as_str() == "PROPFIND" && accepts_gzip(req.headers());
     let response = service
         .handler
         .handle_guarded(req, "fs-ez".to_string(), credentials)
         .await;
     let mut response = response.map(Body::new).into_response();
+    if gzip && response.status().is_success() {
+        let (parts, body) = response.into_parts();
+        response = Response::from_parts(parts, compress::gzip(body));
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     if method == Method::OPTIONS {
         response
             .headers_mut()
             .insert("dav", HeaderValue::from_static("1, 2"));
     }
     response
+}
+
+#[cfg(test)]
+mod tests;
+
+/// `gzip` explicite ou joker `*`, les paramètres de qualité sont ignorés.
+fn accepts_gzip(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|part| {
+            let coding = part.split(';').next().unwrap_or_default().trim();
+            coding.eq_ignore_ascii_case("gzip") || coding == "*"
+        })
 }
 
 /// `X-OC-Mtime` (Nextcloud, rclone) en secondes Unix, ignoré si invalide.

@@ -5,9 +5,11 @@ use dav_server::fs::FsError;
 use fs_ez_app::App;
 use fs_ez_core::{FilterExpr, Tag};
 
+use super::batch::BatchCache;
 use super::children::tag_lists;
 use super::error::fs_error;
 use super::model::tag_names;
+use super::page::PageQuery;
 use crate::dav::cache::TtlMap;
 
 /// TTL court : borne les écritures Web et les DELETE DAV sans vider à chaque fichier.
@@ -21,6 +23,7 @@ const TAG_LISTS_KEY: &str = "tag_lists";
 pub struct SelectionCache {
     entries: TtlMap<SelectionEntry>,
     tags: TtlMap<TagLists>,
+    batches: BatchCache,
 }
 
 impl Default for SelectionCache {
@@ -28,6 +31,7 @@ impl Default for SelectionCache {
         Self {
             entries: TtlMap::new(SELECTION_TTL, SELECTION_CACHE_MAX),
             tags: TtlMap::new(SELECTION_TTL, 1),
+            batches: BatchCache::default(),
         }
     }
 }
@@ -51,6 +55,23 @@ impl SelectionCache {
     pub fn clear(&self) {
         self.entries.clear();
         self.tags.clear();
+        self.batches.clear();
+    }
+
+    /// Total plafonnable, `data_version` et TTL court dans le cache dédié.
+    pub(crate) fn count(&self, app: &App, key: &str, source: &PageQuery) -> Result<u64, FsError> {
+        self.batches.count(app, key, source)
+    }
+
+    /// Ancre keyset du lot `index`, `None` pour le premier lot.
+    pub(crate) fn anchor(
+        &self,
+        app: &App,
+        key: &str,
+        source: &PageQuery,
+        index: usize,
+    ) -> Result<Option<fs_ez_store::FileCursor>, FsError> {
+        self.batches.anchor(app, key, source, index)
     }
 
     /// Enfants de `tags` mis en cache, les collisions de noms sont déjà résolues.

@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 
+use dav_server::fs::FsError;
 use fs_ez_app::{App, FileListMode};
 use fs_ez_core::{FileRecord, SavedView, Tag, ViewGroup, VirtualFolder};
+
+use super::batch::{BatchPolicy, BatchSource, parse_batch_name};
+use super::cache::SelectionCache;
 
 /// Nom réservé de la collection de fichiers sous une sélection de tags.
 pub const FILES_DIR: &str = "All Files";
@@ -108,6 +112,23 @@ pub enum CollectionKind {
     View {
         view: SavedView,
     },
+    /// Lot d'une collection de fichiers plafonnée, `index` base 1.
+    Batch {
+        source: BatchSource,
+        index: usize,
+    },
+}
+
+impl CollectionKind {
+    /// Origine plafonnable, dossiers virtuels et listes structurelles restent complets.
+    pub fn batch_source(&self) -> Option<BatchSource> {
+        match self {
+            Self::TagFiles { tags } => Some(BatchSource::Tags(tags.clone())),
+            Self::View { view } => Some(BatchSource::View(view.clone())),
+            Self::SmartView { view } => Some(BatchSource::SmartView(*view)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +140,36 @@ pub struct Collection {
 impl Collection {
     pub fn new(kind: CollectionKind, components: Vec<String>) -> Self {
         Self { kind, components }
+    }
+
+    /// Sous-collection de lot, seulement si la collection dépasse réellement le seuil.
+    pub fn batch_child(
+        &self,
+        app: &App,
+        name: &str,
+        cache: &SelectionCache,
+    ) -> Result<Option<Self>, FsError> {
+        if !name.starts_with(BatchPolicy::PREFIX) {
+            return Ok(None);
+        }
+        let Some(source) = self.kind.batch_source() else {
+            return Ok(None);
+        };
+        let total = cache.count(app, &self.key(), &source.query())?;
+        if total <= BatchPolicy::THRESHOLD as u64 {
+            return Ok(None);
+        }
+        let batches = (total as usize).div_ceil(BatchPolicy::THRESHOLD);
+        // Espace réservé : un nom de lot hors découpage ne doit jamais créer de fichier caché.
+        let Some(index) = parse_batch_name(name, batches) else {
+            return Err(FsError::Forbidden);
+        };
+        let mut components = self.components.clone();
+        components.push(name.to_string());
+        Ok(Some(Self::new(
+            CollectionKind::Batch { source, index },
+            components,
+        )))
     }
 
     pub fn key(&self) -> String {

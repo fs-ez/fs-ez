@@ -5,6 +5,10 @@ mod support;
 
 #[path = "dav/auth.rs"]
 mod auth;
+#[path = "dav/batch.rs"]
+mod batch;
+#[path = "dav/compress.rs"]
+mod compress;
 #[path = "dav/content_range.rs"]
 mod content_range;
 #[path = "dav/delete.rs"]

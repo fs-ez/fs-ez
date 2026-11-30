@@ -5,9 +5,13 @@ use std::path::{Path, PathBuf};
 
 use fs_ez_core::{
     FileId, FilePatch, FilterExpr, Fingerprint, Sort, SortDir, SortField, TagColor, TagId,
+    VirtualFolderScope,
 };
 use fs_ez_sqlite::SqliteStore;
-use fs_ez_store::{FileListQuery, FileStore, GroupStore, StoreError, TagStore};
+use fs_ez_store::{
+    CursorKey, FileCursor, FileListQuery, FileStore, GroupStore, StoreError, TagStore,
+    VirtualFolderStore,
+};
 use time::macros::datetime;
 use time::{Duration, OffsetDateTime};
 

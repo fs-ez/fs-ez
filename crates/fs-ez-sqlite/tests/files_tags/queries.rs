@@ -84,6 +84,97 @@ fn offset_windows_are_contiguous_and_count_ignores_pagination() {
 }
 
 #[test]
+fn keyset_cursor_covers_all_sorts_without_loss() {
+    let store = store();
+    let day1 = datetime!(2026-01-01 00:00 UTC);
+    let day2 = datetime!(2026-01-02 00:00 UTC);
+    let day3 = datetime!(2026-01-03 00:00 UTC);
+    insert(&store, "/x/a", None, 30, day1);
+    insert(&store, "/x/b", None, 10, day2);
+    insert(&store, "/y/b", None, 20, day2);
+    insert(&store, "/x/c", None, 10, day3);
+    insert(&store, "/x/d", None, 40, day1);
+
+    let cases = [
+        (SortField::Id, SortDir::Asc, vec![1, 2, 3, 4, 5]),
+        (SortField::Id, SortDir::Desc, vec![5, 4, 3, 2, 1]),
+        (SortField::Name, SortDir::Asc, vec![1, 2, 3, 4, 5]),
+        (SortField::Name, SortDir::Desc, vec![5, 4, 3, 2, 1]),
+        (SortField::Size, SortDir::Asc, vec![2, 4, 3, 1, 5]),
+        (SortField::Size, SortDir::Desc, vec![5, 1, 3, 4, 2]),
+        (SortField::Mtime, SortDir::Asc, vec![1, 5, 2, 3, 4]),
+        (SortField::Mtime, SortDir::Desc, vec![4, 3, 2, 5, 1]),
+    ];
+    for (field, dir, expected) in cases {
+        let order = sort(field, dir);
+        let mut ids = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = store
+                .list_files(&FileListQuery {
+                    after: cursor,
+                    ..query(order, 0, 2)
+                })
+                .expect("page curseur");
+            ids.extend(page.items.iter().map(|item| item.file.id.0));
+            match (page.next_offset, page.items.last()) {
+                (Some(_), Some(last)) => {
+                    let key = match field {
+                        SortField::Id => CursorKey::Integer(last.file.id.0),
+                        SortField::Name => CursorKey::Text(last.file.name.clone()),
+                        SortField::Size => {
+                            CursorKey::Integer(i64::try_from(last.file.size).expect("taille"))
+                        }
+                        SortField::Mtime => CursorKey::Text(
+                            fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime),
+                        ),
+                    };
+                    cursor = Some(FileCursor {
+                        key,
+                        id: last.file.id.0,
+                    });
+                }
+                _ => break,
+            }
+        }
+        assert_eq!(ids, expected, "{field:?} {dir:?}");
+    }
+}
+
+#[test]
+fn keyset_follows_recent_files_mtime_order() {
+    let store = store();
+    let now = OffsetDateTime::now_utc();
+    insert(&store, "/a", None, 0, now - Duration::days(3));
+    insert(&store, "/b", None, 0, now);
+    insert(&store, "/c", None, 0, now - Duration::days(1));
+    insert(&store, "/d", None, 0, now - Duration::days(2));
+
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .list_files(&FileListQuery {
+                modified_since_days: Some(7),
+                after: cursor,
+                ..query(sort(SortField::Name, SortDir::Asc), 0, 2)
+            })
+            .expect("page recente");
+        ids.extend(page.items.iter().map(|item| item.file.id.0));
+        match (page.next_offset, page.items.last()) {
+            (Some(_), Some(last)) => {
+                cursor = Some(FileCursor {
+                    key: CursorKey::Text(fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime)),
+                    id: last.file.id.0,
+                });
+            }
+            _ => break,
+        }
+    }
+    assert_eq!(ids, vec![2, 3, 4, 1]);
+}
+
+#[test]
 fn untagged_and_tagged_since_filter_queries() {
     let store = store();
     let now = OffsetDateTime::now_utc();
@@ -273,4 +364,144 @@ fn single_tag_listing_drives_from_membership() {
             .is_empty()
     );
     assert_eq!(store.count_files_query(&missing).expect("compte vide"), 0);
+}
+
+/// Parcourt une requête par curseur keyset et rend les identifiants dans l'ordre.
+fn keyset_ids(store: &SqliteStore, base: &FileListQuery, field: SortField) -> Vec<i64> {
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = store
+            .list_files(&FileListQuery {
+                after: cursor,
+                ..base.clone()
+            })
+            .expect("page curseur");
+        ids.extend(page.items.iter().map(|item| item.file.id.0));
+        match (page.next_offset, page.items.last()) {
+            (Some(_), Some(last)) => {
+                let key = match field {
+                    SortField::Id => CursorKey::Integer(last.file.id.0),
+                    SortField::Name => CursorKey::Text(last.file.name.clone()),
+                    SortField::Size => {
+                        CursorKey::Integer(i64::try_from(last.file.size).expect("taille"))
+                    }
+                    SortField::Mtime => {
+                        CursorKey::Text(fs_ez_core::datetime::format_rfc3339_utc(last.file.mtime))
+                    }
+                };
+                cursor = Some(FileCursor {
+                    key,
+                    id: last.file.id.0,
+                });
+            }
+            _ => return ids,
+        }
+    }
+}
+
+#[test]
+fn keyset_follows_folder_and_tag_drives() {
+    let store = store();
+    let day = datetime!(2026-02-01 00:00 UTC);
+    let folder = store
+        .create_virtual_folder(None, "Dossier")
+        .expect("dossier");
+    let first = insert(&store, "/a", None, 10, day);
+    let second = insert(&store, "/b", None, 20, day);
+    let third = insert(&store, "/c", None, 30, day);
+    let fourth = insert(&store, "/d", None, 40, day);
+    // Ordre de rattachement volontairement mélangé : l'index de membership porte l'ordre.
+    store
+        .attach_files_to_folder(&[first, third, second], Some(folder.id))
+        .expect("rattachement");
+
+    let scope = |sort| FileListQuery {
+        virtual_folder: Some(VirtualFolderScope::Folder(folder.id)),
+        ..query(sort, 0, 1)
+    };
+    let by_id = keyset_ids(
+        &store,
+        &scope(sort(SortField::Id, SortDir::Asc)),
+        SortField::Id,
+    );
+    assert_eq!(by_id, vec![first.0, second.0, third.0]);
+    let by_id_desc = keyset_ids(
+        &store,
+        &scope(sort(SortField::Id, SortDir::Desc)),
+        SortField::Id,
+    );
+    assert_eq!(by_id_desc, vec![third.0, second.0, first.0]);
+    let by_name = keyset_ids(
+        &store,
+        &scope(sort(SortField::Name, SortDir::Asc)),
+        SortField::Name,
+    );
+    assert_eq!(by_name, vec![first.0, second.0, third.0]);
+
+    let drive_tag = tag(&store, "drive");
+    store
+        .apply_tag(second, drive_tag, true, day)
+        .expect("tag b");
+    store
+        .apply_tag(fourth, drive_tag, true, day)
+        .expect("tag d");
+    let drive = list_query(
+        Some(FilterExpr::Tag {
+            tag: "drive".to_string(),
+            negated: false,
+        }),
+        sort(SortField::Id, SortDir::Desc),
+        0,
+        1,
+    );
+    assert_eq!(
+        keyset_ids(&store, &drive, SortField::Id),
+        vec![fourth.0, second.0]
+    );
+}
+
+#[test]
+fn cursor_is_ignored_for_recently_tagged_offset_pagination() {
+    let store = store();
+    let now = OffsetDateTime::now_utc();
+    let first = insert(&store, "/a", None, 0, now - Duration::days(3));
+    let second = insert(&store, "/b", None, 0, now);
+    let third = insert(&store, "/c", None, 0, now - Duration::days(1));
+    let recent = tag(&store, "recent-cursor");
+    for (file, at) in [
+        (first, now - Duration::days(3)),
+        (second, now),
+        (third, now - Duration::days(1)),
+    ] {
+        store.apply_tag(file, recent, true, at).expect("tag");
+    }
+
+    let base = FileListQuery {
+        tagged_since_days: Some(7),
+        // Curseur incongru : `recently tagged` retombe sur l'offset.
+        after: Some(FileCursor {
+            key: CursorKey::Integer(first.0),
+            id: first.0,
+        }),
+        ..query(sort(SortField::Name, SortDir::Asc), 0, 2)
+    };
+    let page = store.list_files(&base).expect("page recente");
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.file.id)
+            .collect::<Vec<_>>(),
+        vec![second, third]
+    );
+    let next = store
+        .list_files(&FileListQuery { offset: 2, ..base })
+        .expect("suite recente");
+    assert_eq!(
+        next.items
+            .iter()
+            .map(|item| item.file.id)
+            .collect::<Vec<_>>(),
+        vec![first]
+    );
 }
